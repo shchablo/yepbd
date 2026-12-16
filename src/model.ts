@@ -25,6 +25,13 @@ export interface Port {
     constant?: string;
     reference?: string;
     referenceOnly?: boolean;
+    /** Presentation hint only; never an electrical direction. */
+    displaySide?: 'left' | 'right';
+}
+export interface Parameter {
+    name: string;
+    value: string;
+    local?: boolean;
 }
 export interface Node {
     id: string;
@@ -34,6 +41,7 @@ export interface Node {
     unresolved?: boolean;
     interfaceInstance?: boolean;
     definition?: Location;
+    parameters: Parameter[];
     ports: Port[];
     location: Location;
 }

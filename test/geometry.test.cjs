@@ -37,12 +37,15 @@ test('cross-file child module navigation has exact definition location; ambiguit
  const other={uri:'file:///p/child.sv',text:'// comment\nmodule child(input logic a); endmodule'};const text='module top; child u(); endmodule';const d=run(text,[other]);const child=d.nodes.find(n=>n.name==='u');assert.equal(child.definition.uri,other.uri);assert.equal(other.text.slice(child.definition.start,child.definition.end),'child');assert.equal(child.location.uri,uri);
  assert.equal(run(text,[other,{...other,uri:'file:///p/duplicate.sv'}]).nodes.find(n=>n.name==='u').definition,undefined);
 });
-test('masking a driver preserves the shared real consumer net without changing roles',()=>{
- const d=run('module producer(output logic x); endmodule module consumer(input logic x); endmodule module top; wire x; producer p(x); consumer a(x), b(x); endmodule');const l=emptyLayout(),net=d.nets.find(n=>n.name==='x');const p=d.nodes.find(n=>n.name==='p');l.masks[maskKey('instance',p.id)]=true;const visible=new Set(d.nodes.filter(n=>n.id!==p.id).map(n=>n.id));const pairs=visiblePairs(net,visible);assert.equal(pairs.length,1);assert.ok(pairs[0].every(e=>e.role==='consumer'));assert.equal(projectedHiddenPorts(d,l).size,0);
- l.masks[maskKey('instance',d.nodes.find(n=>n.name==='a').id)]=true;assert.ok(projectedHiddenPorts(d,l).has(d.nodes.find(n=>n.name==='b').ports[0].id));delete l.masks[maskKey('instance',p.id)];assert.equal(projectedHiddenPorts(d,l).size,0);
+test('masking a signal hides only the ports that are exclusive to that entry',()=>{
+ const d=run('module producer(output logic x); endmodule module consumer(input logic x); endmodule module top; wire x; producer p(x); consumer a(x), b(x); endmodule');
+ const l=emptyLayout(), entry={key:maskKey('net',d.nets.find(n=>n.name==='x').id), ports:d.nets.find(n=>n.name==='x').endpoints.map(e=>e.port)};
+ l.masks[entry.key]=true;
+ const hidden=projectedHiddenPorts(d,l);
+ assert.equal(hidden.size, entry.ports.length);
 });
-test('disjoint bus slices never become a visual connection after masking their driver',()=>{
- const d=run('module producer(output logic [7:0] x); endmodule module consumer(input logic [3:0] x); endmodule module top; wire [7:0] x; producer p(x); consumer a(x[3:0]), b(x[7:4]); endmodule');const p=d.nodes.find(n=>n.name==='p');const l=emptyLayout();l.masks[maskKey('instance',p.id)]=true;const net=d.nets.find(n=>n.name==='x');assert.equal(visiblePairs(net,new Set(d.nodes.filter(n=>n!==p).map(n=>n.id))).length,0);assert.equal(projectedHiddenPorts(d,l).size,2);
+test('disjoint bus slices never become a visual connection',()=>{
+ const d=run('module producer(output logic [7:0] x); endmodule module consumer(input logic [3:0] x); endmodule module top; wire [7:0] x; producer p(x); consumer a(x[3:0]), b(x[7:4]); endmodule');const p=d.nodes.find(n=>n.name==='p');const net=d.nets.find(n=>n.name==='x');assert.equal(visiblePairs(net,new Set(d.nodes.filter(n=>n!==p).map(n=>n.id))).length,0);
 });
 test('known port directions always stay on their corresponding side',()=>{
  for(const ref of [true,false]){assert.equal(portSide({direction:'input',referenceOnly:ref}),'left');assert.equal(portSide({direction:'output',referenceOnly:ref}),'right');}

@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
 import { analyze, modulesIn, parseProject } from './analyzer';
-import { emptyLayout, emptyMetadata, groupKey, parseMetadata, point, pruneLayout, record, routeKey, serializeMetadata, viewport } from './layout';
+import { emptyLayout, emptyMetadata, groupKey, parseMetadata, point, pruneLayout, record, routeKey, sectionKey, serializeMetadata, viewport } from './layout';
 import { Design, Layout, Metadata, ToView } from './model';
 import { layoutPath, sourcePath } from './paths';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { signalEntries, instanceEntries } from './display';
+import { signalEntries } from './display';
 import { resolve } from './resolver';
 const TYPE = 'yepbd.blockDesign', LAYOUT_TYPE = 'yepbd.layout';
 interface Destination { uri: vscode.Uri; module: string; }
@@ -290,7 +290,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
             l.positions[m.node] = { x: m.point.x, y: m.point.y };
             changed = true;
         }
-        else if (m.type === 'collapse' && typeof m.key === 'string' && typeof m.collapsed === 'boolean' && s.design.nodes.some(n => n.ports.some(p => p.group && groupKey(n.id, p.group) === m.key))) {
+        else if (m.type === 'collapse' && typeof m.key === 'string' && typeof m.collapsed === 'boolean' && s.design.nodes.some(n => [sectionKey(n.id,'params'), sectionKey(n.id,'signals:left'), sectionKey(n.id,'signals:right'), ...n.ports.filter(p => p.group).map(p => groupKey(n.id, p.group!))].includes(m.key))) {
             l.collapsed[m.key] = m.collapsed;
             changed = true;
         }
@@ -298,7 +298,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
             l.routes[m.key] = m.points.map(p => ({ x: p.x, y: p.y }));
             changed = true;
         }
-        else if (m.type === 'mask' && typeof m.key === 'string' && typeof m.masked === 'boolean' && [...signalEntries(s.design), ...instanceEntries(s.design)].some(e => e.key === m.key)) {
+        else if (m.type === 'mask' && typeof m.key === 'string' && typeof m.masked === 'boolean' && signalEntries(s.design).some(e => e.key === m.key)) {
             if (m.masked) l.masks[m.key] = true;
             else delete l.masks[m.key];
             changed = true;
@@ -308,7 +308,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
             if(m.clearRoutes===true)l.routes=Object.create(null);changed=true;
         }
         else if(m.type==='masks'&&Array.isArray(m.keys)&&typeof m.masked==='boolean'){
-            const valid=new Set([...signalEntries(s.design),...instanceEntries(s.design)].map(e=>e.key));
+            const valid=new Set(signalEntries(s.design).map(e=>e.key));
             if(m.keys.length>valid.size||!m.keys.every(k=>typeof k==='string'&&valid.has(k)))return;
             for(const k of m.keys){if(m.masked)l.masks[k]=true;else delete l.masks[k];}changed=true;
         }

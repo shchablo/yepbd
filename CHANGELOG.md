@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0-rc.2
+
+- Remove instance masking, including legacy mask flags; retain signal masks.
+- Flatten interface members and remove redundant object links when resolved.
+- Use clean signal labels, preserve known port directions and keep unknown direction information in tooltips.
+- Add collapsible signal and parameter sections; retain independent connection anchors when collapsed.
+- Show instance overrides, defaults and localparams; preserve unresolved expressions.
+- 59 core tests and Chromium renderer smoke test passed; desktop VS Code verification remains pending.
+
 ## 1.0.0-rc.1
 
 - Cross-file child Block Design navigation and parent return; direct source navigation and reveal.

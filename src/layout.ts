@@ -28,15 +28,16 @@ export function parseMetadata(text: string): Metadata { const x: unknown = JSON.
     }
     for (const [k, v] of Object.entries(value.masks ?? {})) {
         if (typeof v !== 'boolean') throw Error('Invalid mask');
-        if (v) l.masks[k] = true;
+        if (v && !k.startsWith('["instance",')) l.masks[k] = true;
     }
     if (viewport(value.viewport)) l.viewport = {...value.viewport};
     out.modules[name] = l;
 } return out; }
-export function serializeMetadata(m: Metadata): string { const sorted = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)); const modules = Object.fromEntries(Object.entries(m.modules).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, l]) => [k, { positions: sorted(l.positions), collapsed: sorted(l.collapsed), routes: sorted(l.routes), masks: sorted(l.masks), ...(l.viewport ? {viewport:l.viewport} : {}) }])); return JSON.stringify({ version: 1, modules }, null, 2) + '\n'; }
+export function serializeMetadata(m: Metadata): string { const sorted = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)); const modules = Object.fromEntries(Object.entries(m.modules).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, l]) => [k, { positions: sorted(l.positions), collapsed: sorted(l.collapsed), routes: sorted(l.routes), masks: sorted(Object.fromEntries(Object.entries(l.masks).filter(([key])=>!key.startsWith('["instance",')))), ...(l.viewport ? {viewport:l.viewport} : {}) }])); return JSON.stringify({ version: 1, modules }, null, 2) + '\n'; }
 export const groupKey = (node: string, group: string) => JSON.stringify([node, group]);
+export const sectionKey = (node: string, section: string) => JSON.stringify([node, '@', section]);
 export const routeKey = (net: string, port: string) => JSON.stringify([net, port]);
-export function pruneLayout(l: Layout, d: Design): Layout { const out = emptyLayout(), nodes = new Set(d.nodes.map(n => n.id)), groups = new Set(d.nodes.flatMap(n => n.ports.filter(p => p.group).map(p => groupKey(n.id, p.group!)))), routes = new Set(d.nets.flatMap(n => n.endpoints.map(e => routeKey(n.id, e.port)))); for (const [k, v] of Object.entries(l.positions))
+export function pruneLayout(l: Layout, d: Design): Layout { const out = emptyLayout(), nodes = new Set(d.nodes.map(n => n.id)), groups = new Set(d.nodes.flatMap(n => [sectionKey(n.id,'params'), sectionKey(n.id,'signals:left'), sectionKey(n.id,'signals:right'), ...n.ports.filter(p => p.group).map(p => groupKey(n.id, p.group!))])), routes = new Set(d.nets.flatMap(n => n.endpoints.map(e => routeKey(n.id, e.port)))); for (const [k, v] of Object.entries(l.positions))
     if (nodes.has(k))
         out.positions[k] = v; for (const [k, v] of Object.entries(l.collapsed))
     if (groups.has(k))
@@ -45,5 +46,5 @@ export function pruneLayout(l: Layout, d: Design): Layout { const out = emptyLay
         out.routes[k] = v;
     if(l.viewport) out.viewport = {...l.viewport};
     // Retain masks across transient source edits and unresolved definitions.
-    for (const [k, v] of Object.entries(l.masks)) if (v) out.masks[k] = true;
+    for (const [k, v] of Object.entries(l.masks)) if (v && !k.startsWith('["instance",')) out.masks[k] = true;
     return out; }

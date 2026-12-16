@@ -19,7 +19,7 @@ header select{max-width:220px}
 .node.pl rect{fill:var(--vscode-inputValidation-infoBackground,#26313a);stroke:var(--vscode-editorInfo-foreground,#6cb6ff);stroke-dasharray:4 3}
 .node.unresolved rect{stroke:var(--vscode-editorWarning-foreground,#e2b553);stroke-dasharray:5 4}
 .port-line{stroke:var(--vscode-descriptionForeground,#8a8a8a);stroke-width:1.4}
-.port-label{cursor:context-menu}.group-label{cursor:pointer;font-weight:600}
+.port-label{cursor:context-menu}.section-label{cursor:pointer;font-weight:600;opacity:.9}.param-label{opacity:.82}
 .net{stroke:var(--vscode-editorLink-activeForeground,#75bfff);fill:none;stroke-width:1.7}
 .net.bus{stroke-width:2.6}.net.uncertain{stroke:var(--vscode-editorWarning-foreground,#e2b553);stroke-dasharray:5 4}
 .junction,.waypoint{fill:var(--vscode-editorLink-activeForeground,#75bfff)}
@@ -28,7 +28,7 @@ header select{max-width:220px}
 #context button{display:block;width:100%;text-align:left;border:0;background:transparent;white-space:normal;overflow-wrap:anywhere}
 #context button:hover,#context button:focus-visible{background:var(--vscode-menu-selectionBackground,#555)}
 [hidden]{display:none!important}
-.stale .node{opacity:.65;cursor:default}.stale .net-hit{cursor:default}.stale .group-label{cursor:default}
+.stale .node{opacity:.65;cursor:default}.stale .net-hit{cursor:default}.stale .section-label{cursor:default}
 #status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #diagram{height:0;min-height:0;width:100%}
 #list-panel{display:flex;flex-direction:column;flex:0 0 clamp(128px,28vh,260px);min-height:0;border-top:1px solid var(--vscode-panel-border,#555)}
