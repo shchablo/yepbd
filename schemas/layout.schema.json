@@ -1,10 +1,82 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "YepBD visualization metadata", "type": "object", "additionalProperties": false,
-  "required": ["version", "modules"], "properties": {
-    "version": {"const": 1}, "modules": {"type": "object", "additionalProperties": {"$ref": "#/definitions/layout"}}
-  }, "definitions": {
-    "point": {"type":"object","required":["x","y"],"additionalProperties":false,"properties":{"x":{"type":"number","minimum":-10000000,"maximum":10000000},"y":{"type":"number","minimum":-10000000,"maximum":10000000}}},
-    "layout": {"type":"object","additionalProperties":false,"required":["positions","collapsed","routes"],"properties":{"positions":{"type":"object","additionalProperties":{"$ref":"#/definitions/point"}},"collapsed":{"type":"object","additionalProperties":{"type":"boolean"}},"routes":{"type":"object","additionalProperties":{"type":"array","maxItems":100,"items":{"$ref":"#/definitions/point"}}}}}
+  "title": "YepBD visualization metadata",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "modules"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/layout"
+      }
+    }
+  },
+  "definitions": {
+    "point": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": -10000000,
+          "maximum": 10000000
+        },
+        "y": {
+          "type": "number",
+          "minimum": -10000000,
+          "maximum": 10000000
+        }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "positions",
+        "collapsed",
+        "routes"
+      ],
+      "properties": {
+        "positions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/point"
+          }
+        },
+        "collapsed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "routes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/definitions/point"
+            }
+          }
+        },
+        "masks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
   }
 }

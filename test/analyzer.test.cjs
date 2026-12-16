@@ -1,7 +1,7 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const {lex,integer}=require('../dist/host/lexer');const {parseProject,analyze,modulesIn}=require('../dist/host/analyzer');const uri='file:///test.sv';const run=(text,mod='top')=>analyze(parseProject([{uri,text}]),uri,mod);const net=(d,name)=>d.nets.find(n=>n.name===name);const node=(d,name)=>d.nodes.find(n=>n.name===name);
 test('lexer comments strings escaped names and UTF-16 offsets',()=>{const text='// 😀\nmodule \\a.b ; /* ignored */ string s="endmodule \\""; endmodule';const l=lex({uri,text});assert.equal(l.diagnostics.length,0);assert.equal(l.tokens[1].text,'\\a.b');assert.equal(l.tokens[1].start,text.indexOf('\\a.b'));assert.equal(l.tokens.filter(t=>t.kind==='string').length,1);});
 test('unterminated lexical constructs',()=>{assert.equal(lex({uri,text:'/*'}).diagnostics.length,1);assert.equal(lex({uri,text:'"x'}).diagnostics.length,1);});
-test('example modules, fan-out, parameter width, PL, interface, open port',()=>{const text=fs.readFileSync('examples/design.sv','utf8');const p=parseProject([{uri,text}]);assert.deepEqual(modulesIn(p,uri),['source','sink','publisher','subscriber','top']);const d=analyze(p,uri,'top');assert.equal(d.reliable,true);assert.equal(d.nodes.length,7);assert.equal(net(d,'shared_data').width,8);assert.equal(net(d,'shared_data').endpoints.length,4);assert.equal(net(d,'stream.data').endpoints.length,2);assert.equal(net(d,'stream.valid').endpoints.length,2);assert.equal(node(d,'u_monitor').ports[1].status,'open');assert.ok(node(d,'PL').ports.some(p=>p.name==='transformed'&&p.direction==='output'));assert.ok(d.issues.some(i=>i.name==='unused_signal'&&i.status==='Undriven'));assert.equal(d.diagnostics.length,0);});
+test('example modules, fan-out, parameter width, PL, interface, open port',()=>{const text=fs.readFileSync('examples/design.sv','utf8');const p=parseProject([{uri,text}]);assert.deepEqual(modulesIn(p,uri),['source','sink','publisher','subscriber','top']);const d=analyze(p,uri,'top');assert.equal(d.reliable,true);assert.equal(d.nodes.length,8);assert.equal(net(d,'shared_data').width,8);assert.equal(net(d,'shared_data').endpoints.length,4);assert.equal(net(d,'stream.data').endpoints.length,2);assert.equal(net(d,'stream.valid').endpoints.length,2);assert.equal(node(d,'u_monitor').ports[1].status,'open');assert.ok(node(d,'PL').ports.some(p=>p.name==='transformed'&&p.direction==='output'));assert.ok(d.issues.some(i=>i.name==='unused_signal'&&i.status==='Undriven'));assert.equal(d.diagnostics.length,0);});
 test('positional, named, implicit and wildcard bindings',()=>{const d=run('module c(input logic a, output logic b); endmodule module top(input logic a, output logic b); logic x,y; c one(a,x); c two(.a(x),.b(y)); c three(.a(y),.b); c four(.a,.b()); c five(.*); endmodule');assert.equal(net(d,'a').endpoints.length,4);assert.equal(net(d,'x').endpoints.length,2);assert.equal(node(d,'four').ports[1].status,'open');assert.equal(net(d,'b').endpoints.length,3);});
 test('parameter override and constant arithmetic',()=>{const d=run('module c #(parameter W=4)(input logic [W-1:0] a); endmodule module top(input logic [15:0] a); c #(2*8) u(a); endmodule');assert.equal(node(d,'u').ports[0].width,16);assert.equal(net(d,'a').endpoints.length,2);assert.equal(integer(lex({uri,text:'(2+3)*4'}).tokens,new Map()),20);});
 test('bit slices and partial coverage',()=>{const d=run('module c(input logic [3:0] a); endmodule module top(input logic [7:0] a); c u(a[3:0]); endmodule');assert.deepEqual(net(d,'a').endpoints[1].range,[0,3]);assert.ok(d.issues.some(i=>i.status==='Partial consumer coverage'));});
@@ -24,3 +24,44 @@ test('localparam cannot be overridden, positional parameter order excludes local
 test('interface-member signal issues are maskable; invalid modports are diagnosed',()=>{const d=run('interface stream; logic unused; modport rx(input missing); endinterface module top(); stream s(); endmodule');assert.ok(d.diagnostics.some(x=>x.message.includes('Unknown member missing')));assert.ok(d.issues.some(i=>i.name==='s.unused'&&i.interfaceType==='stream'&&i.group==='s'));});
 test('preprocessor directives cannot be disguised as configured numeric macros',()=>{const p=parseProject([{uri,text:'`ifdef FLAG\nmodule top(); endmodule\n`endif'}],{ifdef:'1',endif:'1'});assert.equal(p.reliable,false);assert.equal(modulesIn(p,uri).length,0);});
 test('unsupported loop does not fabricate later structural instances',()=>{const d=run('module c(); endmodule module top(); always begin for(int i=0;i<2;i++) begin c not_a_real_instance(); end end endmodule');assert.equal(d.reliable,false);assert.equal(node(d,'not_a_real_instance'),undefined);});
+
+test('package import does not hide instances; explicit indexed object references survive missing definitions',()=>{
+ const d=run(`module top;
+ import tb_pkg::*;
+ bus_if bus();
+ controller ctrl(.bus(bus));
+ data_if #(.IDX(0)) data();
+ adapter #(.IDX(0)) cvt(.clk(bus.clocks[0].clk),.rst(bus.resets[0].rst),.src(bus.channels[0]),.dst(data));
+ counter dut(.clk(data.clk),.rst(data.rst),.count(data.value));
+ assign data.trigger = 1'b1;
+ endmodule : top`);
+ assert.equal(d.reliable,true);
+ assert.deepEqual(d.nodes.map(n=>n.name),['top','bus','ctrl','data','cvt','dut','PL']);
+ assert.ok(d.nodes.filter(n=>n.kind==='instance').every(n=>n.unresolved));
+ const refs=d.nets.filter(n=>n.kind==='reference');
+ assert.deepEqual(refs.map(n=>n.name),['bus','bus.clocks[0].clk','bus.resets[0].rst','bus.channels[0]','data','data.clk','data.rst','data.value','data.trigger']);
+ assert.ok(refs.every(n=>n.uncertain&&n.endpoints.length===2&&n.endpoints.every(e=>e.role==='unknown')));
+ assert.equal(d.nets.filter(n=>n.kind!=='reference').length,0);
+ assert.equal(node(d,'cvt').ports.find(p=>p.name==='clk').reference,'bus.clocks[0].clk');
+ assert.equal(node(d,'cvt').ports.find(p=>p.name==='clk').width,undefined);
+ assert.ok(d.diagnostics.some(x=>x.severity==='info'&&x.message.includes('Package import preserved')));
+});
+test('resolved interface object is draggable independently of its electrically resolved member nets',()=>{
+ const d=run('interface stream; logic data; modport tx(output data); modport rx(input data); endinterface module src(stream.tx link); endmodule module dst(stream.rx link); endmodule module top; stream s(); src a(.link(s)); dst b(.link(s)); endmodule');
+ assert.equal(node(d,'s').interfaceInstance,true);
+ assert.equal(net(d,'s.data').uncertain,false);
+ assert.equal(net(d,'s.data').endpoints.length,2);
+ const ref=d.nets.find(n=>n.kind==='reference');
+ assert.equal(ref.endpoints.length,3); assert.ok(ref.endpoints.every(e=>e.role==='unknown'));
+ assert.equal(d.diagnostics.length,0);
+});
+test('unrelated source preprocessing failure cannot freeze an otherwise readable selected module',()=>{
+ const p=parseProject([{uri,text:'module top; absent u(); endmodule'},{uri:'file:///external.sv',text:'`include "external.svh"'}]);
+ assert.equal(p.reliable,false); assert.equal(p.unreliableSources.has(uri),false);
+ const d=analyze(p,uri,'top'); assert.equal(d.reliable,true); assert.ok(node(d,'u'));
+});
+test('explicit reference edges do not invent links for dynamic indices or coincident port names',()=>{
+ const d=run('module top; unknown a(); unknown b(.clk(a.clocks[i].clk)); unknown c(.clk(missing)); unknown d(.clk(missing)); endmodule');
+ assert.equal(d.nets.filter(n=>n.kind==='reference').length,0);
+ assert.ok(d.nodes.filter(n=>n.kind==='instance').every(n=>n.unresolved));
+});

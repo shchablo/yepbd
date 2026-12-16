@@ -39,6 +39,7 @@ export interface Project {
     definitions: Map<string, Definition[]>;
     diagnostics: Diagnostic[];
     reliable: boolean;
+    unreliableSources: Set<string>;
 }
 const directions = new Set(['input', 'output', 'inout']);
 const types = new Set(['wire', 'logic', 'reg', 'bit', 'signed', 'unsigned', 'var', 'tri']);
@@ -174,12 +175,15 @@ function proceduralEnd(ts: Token[], start: number): number {
 export function parseProject(sources: Source[], macros: Record<string, string> = {}): Project {
     const diagnostics: Diagnostic[] = [], definitions = new Map<string, Definition[]>();
     const directives = new Set(['define','undef','undefineall','include','ifdef','ifndef','elsif','else','endif','timescale','default_nettype','resetall','line','pragma','celldefine','endcelldefine','begin_keywords','end_keywords','unconnected_drive','nounconnected_drive']);
+    const unreliableSources = new Set<string>();
     let reliable = true;
     for (const source of sources) {
         const l = lex(source);
         diagnostics.push(...l.diagnostics);
-        if (l.diagnostics.length)
+        if (l.diagnostics.length) {
             reliable = false;
+            unreliableSources.add(source.uri);
+        }
         const ts: Token[] = [];
         let macroUnsafe = false;
         for (const t of l.tokens) {
@@ -198,6 +202,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
         }
         if (macroUnsafe) {
             reliable = false;
+            unreliableSources.add(source.uri);
             continue;
         }
         for (let i = 0; i < ts.length; i++) {
@@ -209,6 +214,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
             if (!id(name)) {
                 diag(diagnostics, loc(source, start), 'Missing definition name', 'error');
                 reliable = false;
+                unreliableSources.add(source.uri);
                 continue;
             }
             const endWord = kind === 'module' ? 'endmodule' : 'endinterface';
@@ -218,6 +224,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
             if (end === ts.length) {
                 diag(diagnostics, loc(source, name), `Missing ${endWord}`, 'error');
                 reliable = false;
+                unreliableSources.add(source.uri);
                 break;
             }
             const body = ts.slice(i + 1, end);
@@ -248,7 +255,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                         j++;
                         continue;
                     }
-                    if (['generate', 'for', 'if', 'case', 'genvar', 'function', 'task', 'typedef', 'class', 'package', 'import'].includes(t.text)) {
+                    if (['generate', 'for', 'if', 'case', 'genvar', 'function', 'task', 'typedef', 'class', 'package'].includes(t.text)) {
                         diag(diagnostics, loc(source, t), `Unsupported structural construct ${t.text}; remainder of definition not analyzed`);
                         d.uncertain = true;
                         break;
@@ -263,7 +270,19 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                     j = stop + 1;
                     if (!part.length)
                         continue;
-                    if (t.text === 'parameter' || t.text === 'localparam') {
+                    if (t.text === 'import') {
+                        // A package import is a complete module item, not a scope boundary.
+                        // Never guess imported declarations or evaluate package constants.
+                        const items = split(part.slice(1));
+                        if (!items.length || items.some(x => x.length !== 3 || !id(x[0]) ||
+                            x[1].text !== '::' || !(id(x[2]) || x[2].text === '*'))) {
+                            diag(diagnostics, loc(source, t), 'Unsupported package import syntax');
+                            d.uncertain = true;
+                        } else {
+                            diag(diagnostics, loc(source, t), 'Package import preserved; imported declarations are not resolved', 'info');
+                        }
+                    }
+                    else if (t.text === 'parameter' || t.text === 'localparam') {
                         const before = diagnostics.length;
                         parameters(part, d.params, source, diagnostics, d.localparams);
                         if (diagnostics.length !== before) d.uncertain = true;
@@ -304,6 +323,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
             catch (e) {
                 diag(diagnostics, d.location, `${d.name}: ${e instanceof Error ? e.message : String(e)}`, 'error');
                 reliable = false;
+                unreliableSources.add(source.uri);
                 d.uncertain = true;
             }
             if (d.kind === 'interface') {
@@ -326,7 +346,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
         if (defs.length > 1)
             for (const d of defs)
                 diag(diagnostics, d.location, `Duplicate definition ${name}`, 'error');
-    return { definitions, diagnostics, reliable };
+    return { definitions, diagnostics, reliable, unreliableSources };
 }
 export function modulesIn(project: Project, uri: string): string[] { return [...new Set([...project.definitions.values()].flat().filter(d => d.source.uri === uri && d.kind === 'module').map(d => d.name))]; }
 function envFor(d: Definition, overrides: Binding[] = [], parent = new Map<string, number>()): Map<string, number> { const env = new Map<string, number>(), names = [...d.params.keys()].filter(k => !d.localparams.has(k)); for (const [k, v] of d.params) {
@@ -368,7 +388,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
         incomplete = true;
         return;
     } decls.set(name, decl); ranges.set(name, bounds(decl, e)); const w = width(decl, e); if (w === undefined)
-        diag(diagnostics, decl.location, `Unresolved packed width for ${name}`); nets.set(name, { id: stable(module, 'net', name), name, width: w, endpoints: [], uncertain: w === undefined }); };
+        diag(diagnostics, decl.location, `Unresolved packed width for ${name}`); nets.set(name, { id: stable(module, 'net', name), name, width: w, endpoints: [], uncertain: w === undefined, group: interfaceSignals.get(name)?.group, location: decl.location }); };
     const interfaceMembers = (decl: Decl, e: Map<string, number>): {
         decl: Decl;
         env: Map<string, number>;
@@ -478,24 +498,66 @@ export function analyze(project: Project, uri: string, module: string): Design {
     catch {
         return;
     } }
+    // A reference edge records the literal source binding, not a resolved electrical net.
+    // It may point to a module or interface object whose type/member is still unknown.
+    const instanceNodes = new Map<string, Node>();
+    const referenceNets = new Map<string, Net>();
     const seen = new Set<string>();
     for (const inst of d.instances) {
-        const def = unique(inst.type);
-        if (def?.kind === 'interface')
-            continue;
         if (seen.has(inst.name)) {
             diag(diagnostics, inst.location, `Duplicate instance ${inst.name}`);
             incomplete = true;
             continue;
         }
         seen.add(inst.name);
-        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name, type: inst.type, kind: 'instance', ports: [], location: inst.location };
+        const def = unique(inst.type);
+        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name, type: inst.type, kind: 'instance', ports: [], location: inst.location, unresolved: !def, interfaceInstance: def?.kind === 'interface' };
         nodes.push(node);
+        instanceNodes.set(inst.name, node);
+    }
+    function objectReference(ts: Token[]): { root: string; path: string; key: string } | undefined {
+        if (!id(ts[0]) || !instanceNodes.has(ts[0].text)) return;
+        let i = 1;
+        while (i < ts.length) {
+            if (ts[i].text === '.' && id(ts[i + 1])) { i += 2; continue; }
+            if (ts[i].text !== '[') return;
+            const g = group(ts, i);
+            if (integer(g.inner, env) === undefined) return;
+            i = g.next;
+        }
+        return { root: ts[0].text, path: ts.map(t => t.text.startsWith('\\') ? t.text + ' ' : t.text).join('').trimEnd(), key: JSON.stringify(ts.map(t => t.text)) };
+    }
+    function linkReference(node: Node, port: Port, ts: Token[]) {
+        const ref = objectReference(ts);
+        if (!ref) return;
+        const root = instanceNodes.get(ref.root)!;
+        if (root === node) return;
+        port.reference = ref.path;
+        let n = referenceNets.get(ref.key);
+        if (!n) {
+            const anchor: Port = { id: stable(root.id, 'reference', ref.key), name: ref.path === ref.root ? '(object)' : ref.path.slice(ref.root.length).replace(/^\./, ''), direction: 'unknown', status: 'unknown', location: root.location, reference: ref.path, referenceOnly: true };
+            root.ports.push(anchor);
+            n = { id: stable(module, 'reference', ref.key), name: ref.path, kind: 'reference', group: ref.root, location: port.location, uncertain: true, endpoints: [{node: root.id, port: anchor.id, role: 'unknown'}] };
+            referenceNets.set(ref.key, n);
+        }
+        if (!n.endpoints.some(e => e.port === port.id)) n.endpoints.push({node: node.id, port: port.id, role: 'unknown'});
+    }
+    const processed = new Set<string>();
+    for (const inst of d.instances) {
+        if (processed.has(inst.name)) continue;
+        processed.add(inst.name);
+        const node = instanceNodes.get(inst.name)!;
+        const def = unique(inst.type);
+        if (def?.kind === 'interface') continue;
         if (!def) {
             diag(diagnostics, inst.location, `Unresolved or ambiguous module ${inst.type}`);
             for (const [i, b] of inst.bindings.entries()) {
-                if (!b.wildcard)
-                    makePort(node, { name: b.name ?? `#${i}`, direction: 'unknown', location: b.location }, env);
+                if (!b.wildcard) {
+                    const port: Port = { id: stable(node.id, b.name ?? `#${i}`), name: b.name ?? `#${i}`, direction: 'unknown', location: b.location, status: b.expression.length ? 'unknown' : 'open' };
+                    if (node.ports.some(p => p.id === port.id)) continue;
+                    node.ports.push(port);
+                    linkReference(node, port, b.expression);
+                }
             }
             incomplete = true;
             continue;
@@ -535,7 +597,8 @@ export function analyze(project: Project, uri: string, module: string): Design {
                 const interfaceInstance = r ? d.instances.find(i => i.name === r.name && unique(i.type)?.kind === 'interface') : undefined;
                 const interfaceDecl = r ? d.ports.find(q => q.name === r.name && q.interfaceType) : undefined;
                 const boundType = interfaceInstance?.type ?? interfaceDecl?.interfaceType;
-                for (const m of interfaceMembers(pd, ie)) {
+                const members = interfaceMembers(pd, ie);
+                for (const m of members) {
                     const mp = makePort(node, m.decl, m.env, `${p.name}.${m.decl.name}`, p.name, p.interfaceType);
                     if (r && !r.range && boundType === p.interfaceType)
                         attach(node, mp, `${r.name}.${m.decl.name}`);
@@ -547,6 +610,13 @@ export function analyze(project: Project, uri: string, module: string): Design {
                         }
                     }
                 }
+                // Keep the actual interface object visible as its own draggable block.
+                // The separate dashed edge is the explicit object binding, not a member net.
+                if (objectReference(exp) || !members.length) {
+                    const port: Port = { id: stable(node.id, 'reference-binding', p.name), name: p.name, group: p.name, interfaceType: p.interfaceType, direction: 'unknown', location: pd.location, status: exp.length ? 'unknown' : 'open', referenceOnly: members.length > 0 };
+                    node.ports.push(port);
+                    linkReference(node, port, exp);
+                }
                 continue;
             }
             const port = makePort(node, pd, ie);
@@ -557,6 +627,13 @@ export function analyze(project: Project, uri: string, module: string): Design {
             const r = reference(exp);
             if (r) {
                 attach(node, port, r.name, r.range);
+                if (port.status === 'unknown' || instanceNodes.get(objectReference(exp)?.root ?? '')?.interfaceInstance) linkReference(node, port, exp);
+                continue;
+            }
+            if (objectReference(exp)) {
+                linkReference(node, port, exp);
+                diag(diagnostics, port.location, 'Object member binding not electrically resolved');
+                incomplete = true;
                 continue;
             }
             if (exp.length === 1 && exp[0].kind === 'number' && p.direction === 'input') {
@@ -683,7 +760,19 @@ export function analyze(project: Project, uri: string, module: string): Design {
         incomplete = true;
         return false;
     } r.forEach(y => read.add(y)); return true; });
-    if (read.size || write.size || validExpr.length) {
+    const objectAssignments = d.logic.flatMap(logic => {
+        if (logic[0]?.text !== 'assign') return [];
+        const eq = logic.findIndex(t => t.text === '=');
+        if (eq < 2) return [];
+        const lhs = logic.slice(1, eq), rhs = logic.slice(eq + 1);
+        const left = objectReference(lhs), right = objectReference(rhs);
+        if (!left && !right) return [];
+        return [
+            ...(left ? [{tokens: lhs, name: left.path, side: 'output' as const, constant: rhs.length === 1 && rhs[0].kind === 'number' ? rhs[0].text : undefined}] : []),
+            ...(right ? [{tokens: rhs, name: right.path, side: 'input' as const, constant: undefined}] : [])
+        ];
+    });
+    if (read.size || write.size || validExpr.length || objectAssignments.length) {
         const pl: Node = { id: stable(module, 'pl'), name: 'PL', type: 'Procedural Logic', kind: 'pl', ports: [], location: d.location };
         nodes.push(pl);
         for (const name of new Set([...read, ...write])) {
@@ -696,6 +785,14 @@ export function analyze(project: Project, uri: string, module: string): Design {
                 attach(pl, p, name);
             }
         }
+        for (const a of objectAssignments) {
+            // Avoid adding a second port for a member already represented electrically.
+            if (pl.ports.some(p => p.name === a.name && p.direction === a.side && p.reference)) continue;
+            const existing = pl.ports.find(p => p.name === a.name && p.direction === a.side);
+            const port: Port = existing ?? { id: stable(pl.id, 'reference', a.name, a.side), name: a.name, direction: a.side, status: 'unknown', constant: a.constant, location: loc(d.source, a.tokens[0]) };
+            if (!existing) pl.ports.push(port);
+            linkReference(pl, port, a.tokens);
+        }
         for (const x of validExpr) {
             const name = `expression:${x.node.name}:${x.port.name}`, p: Port = { id: stable(pl.id, name), name, direction: 'output', width: x.port.width, location: x.port.location, status: 'connected' };
             pl.ports.push(p);
@@ -705,7 +802,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
     }
     for (const node of nodes)
         for (const p of node.ports)
-            if (p.status === 'open' || p.status === 'unknown')
+            if (!p.referenceOnly && (p.status === 'open' || p.status === 'unknown'))
                 issues.push({ name: p.name, owner: node.name, type: 'port', direction: p.direction, width: p.width, status: p.status === 'open' ? 'Open port' : 'Unknown connectivity', location: p.location, group: p.group, interfaceType: p.interfaceType });
     for (const [name, n] of nets) {
         const decl = decls.get(name);
@@ -737,5 +834,5 @@ export function analyze(project: Project, uri: string, module: string): Design {
         for (const n of nets.values()) n.uncertain = true;
         for (const issue of issues) if (issue.status !== 'Open port') issue.status = 'Unknown connectivity';
     }
-    return { module, nodes, nets: [...nets.values()], issues, diagnostics, reliable: project.reliable };
+    return { module, nodes, nets: [...nets.values(), ...referenceNets.values()], issues, diagnostics, reliable: !project.unreliableSources.has(uri) };
 }

@@ -23,12 +23,16 @@ export interface Port {
     location: Location;
     status: 'connected' | 'open' | 'unknown' | 'constant';
     constant?: string;
+    reference?: string;
+    referenceOnly?: boolean;
 }
 export interface Node {
     id: string;
     name: string;
     type: string;
     kind: 'instance' | 'top' | 'pl';
+    unresolved?: boolean;
+    interfaceInstance?: boolean;
     ports: Port[];
     location: Location;
 }
@@ -47,6 +51,9 @@ export interface Net {
     width?: number;
     endpoints: Endpoint[];
     uncertain: boolean;
+    kind?: 'reference';
+    group?: string;
+    location?: Location;
 }
 export interface Issue {
     name: string;
@@ -75,6 +82,7 @@ export interface Layout {
     positions: Record<string, Point>;
     collapsed: Record<string, boolean>;
     routes: Record<string, Point[]>;
+    masks: Record<string, boolean>;
 }
 export interface Metadata {
     version: 1;
@@ -93,7 +101,6 @@ export type ToView = {
     layout: Layout;
     dirty: boolean;
     stale: boolean;
-    masks: Record<string, string[]>;
     viewport?: Viewport;
 } | {
     type: 'layout';
@@ -129,10 +136,15 @@ export type ToHost = {
     key: string;
     points: Point[];
 } | {
+    type: 'mask';
+    revision: number;
+    key: string;
+    masked: boolean;
+} | {
     type: 'navigate';
     revision: number;
     node?: string;
-    issue?: number;
+    signal?: string;
 } | {
     type: 'viewport';
     viewport: Viewport;
