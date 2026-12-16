@@ -1,0 +1,145 @@
+export interface Source {
+    uri: string;
+    text: string;
+}
+export interface Location {
+    uri: string;
+    start: number;
+    end: number;
+}
+export type Direction = 'input' | 'output' | 'inout' | 'unknown';
+export interface Diagnostic {
+    message: string;
+    location: Location;
+    severity: 'warning' | 'error' | 'info';
+}
+export interface Port {
+    id: string;
+    name: string;
+    direction: Direction;
+    width?: number;
+    group?: string;
+    interfaceType?: string;
+    location: Location;
+    status: 'connected' | 'open' | 'unknown' | 'constant';
+    constant?: string;
+}
+export interface Node {
+    id: string;
+    name: string;
+    type: string;
+    kind: 'instance' | 'top' | 'pl';
+    ports: Port[];
+    location: Location;
+}
+export interface Endpoint {
+    node: string;
+    port: string;
+    role: 'driver' | 'consumer' | 'both' | 'unknown';
+    range?: [
+        number,
+        number
+    ];
+}
+export interface Net {
+    id: string;
+    name: string;
+    width?: number;
+    endpoints: Endpoint[];
+    uncertain: boolean;
+}
+export interface Issue {
+    name: string;
+    owner: string;
+    type: string;
+    direction?: Direction;
+    width?: number;
+    status: string;
+    location: Location;
+    group?: string;
+    interfaceType?: string;
+}
+export interface Design {
+    module: string;
+    nodes: Node[];
+    nets: Net[];
+    diagnostics: Diagnostic[];
+    issues: Issue[];
+    reliable: boolean;
+}
+export interface Point {
+    x: number;
+    y: number;
+}
+export interface Layout {
+    positions: Record<string, Point>;
+    collapsed: Record<string, boolean>;
+    routes: Record<string, Point[]>;
+}
+export interface Metadata {
+    version: 1;
+    modules: Record<string, Layout>;
+}
+export interface Viewport {
+    x: number;
+    y: number;
+    zoom: number;
+}
+export type ToView = {
+    type: 'design';
+    revision: number;
+    design: Design;
+    modules: string[];
+    layout: Layout;
+    dirty: boolean;
+    stale: boolean;
+    masks: Record<string, string[]>;
+    viewport?: Viewport;
+} | {
+    type: 'layout';
+    revision: number;
+    module: string;
+    layout: Layout;
+    dirty: boolean;
+    reset?: boolean;
+} | {
+    type: 'fit';
+} | {
+    type: 'status';
+    message: string;
+};
+export type ToHost = {
+    type: 'ready';
+} | {
+    type: 'select';
+    module: string;
+} | {
+    type: 'move';
+    revision: number;
+    node: string;
+    point: Point;
+} | {
+    type: 'collapse';
+    revision: number;
+    key: string;
+    collapsed: boolean;
+} | {
+    type: 'route';
+    revision: number;
+    key: string;
+    points: Point[];
+} | {
+    type: 'navigate';
+    revision: number;
+    node?: string;
+    issue?: number;
+} | {
+    type: 'viewport';
+    viewport: Viewport;
+} | {
+    type: 'save';
+} | {
+    type: 'reset';
+} | {
+    type: 'refresh';
+};

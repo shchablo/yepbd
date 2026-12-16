@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ES2022","module":"CommonJS","moduleResolution":"Node","strict":true,"noImplicitReturns":true,"esModuleInterop":true,"forceConsistentCasingInFileNames":true,"rootDir":"src","outDir":"dist/host","lib":["ES2022","DOM"],"types":["node","vscode"],"skipLibCheck":true},"include":["src/*.ts"]}

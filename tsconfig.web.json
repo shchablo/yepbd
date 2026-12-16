@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.core.json","compilerOptions":{"module":"ES2022","outDir":"dist/web"},"include":["src/webview/main.ts","src/model.ts","src/layout.ts"]}

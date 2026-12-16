@@ -1,0 +1,13 @@
+.github/**
+.vscode/**
+src/**
+test/**
+examples/**
+node_modules/**
+docs/**
+tsconfig*.json
+.gitignore
+.vscodeignore
+package-lock.json
+*.vsix
+*.vsix.sha256

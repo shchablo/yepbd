@@ -1,0 +1,161 @@
+{
+  "name": "yepbd",
+  "displayName": "YepBD — SystemVerilog Block Design",
+  "description": "Offline, source-driven structural SystemVerilog diagrams",
+  "version": "0.2.0",
+  "publisher": "yepbd",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "icon": "media/icon.png",
+  "main": "./dist/host/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Only selected source is analyzed; layout writing and configured sources require trust."
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "yepbd.blockDesign",
+        "displayName": "YepBD Block Design",
+        "selector": [
+          {
+            "filenamePattern": "*.sv"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      {
+        "command": "yepbd.open",
+        "title": "YepBD: Open Block Design"
+      },
+      {
+        "command": "yepbd.save",
+        "title": "YepBD: Save Layout"
+      },
+      {
+        "command": "yepbd.reset",
+        "title": "YepBD: Reset Layout"
+      },
+      {
+        "command": "yepbd.refresh",
+        "title": "YepBD: Refresh Diagram"
+      },
+      {
+        "command": "yepbd.fit",
+        "title": "YepBD: Fit to View"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "yepbd.open",
+          "when": "resourceExtname == .sv",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "yepbd.open",
+          "when": "resourceExtname == .sv",
+          "group": "navigation"
+        }
+      ]
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": "*.sv.yepbd.json",
+        "url": "./schemas/layout.schema.json"
+      }
+    ],
+    "configuration": {
+      "title": "YepBD",
+      "properties": {
+        "yepbd.sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Explicit source paths or workspace-relative globs; selected file is always included."
+        },
+        "yepbd.filelists": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource"
+        },
+        "yepbd.includeDirectories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Recorded for context; include preprocessing is not supported in this release."
+        },
+        "yepbd.defines": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "scope": "resource",
+          "description": "Decimal integer object-like macro substitutions."
+        },
+        "yepbd.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Additional exclusions for source glob searches."
+        },
+        "yepbd.interfaceMasks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {},
+          "scope": "resource",
+          "description": "Interface type patterns mapped to hidden member patterns (* and ?)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json",
+    "lint": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "tsc -p tsconfig.core.json && node --test test/*.test.cjs",
+    "package": "vsce package --no-dependencies --allow-missing-repository",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "20.17.30",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "3.3.2",
+    "typescript": "5.8.3"
+  }
+}
