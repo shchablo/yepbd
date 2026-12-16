@@ -25,7 +25,8 @@ exports.run = async function run() {
     assert.equal(doc.getText(),text);
     assert.equal(await fs.readFile(filename,'utf8'),text);
     assert.equal(doc.isDirty,false);
-    await assert.rejects(fs.stat(filename+'.yepbd.json'));
+    const layout = path.join(dir,'tmp','yepbd','design.yepbd');
+    await assert.rejects(fs.stat(layout));
     // Verify that the host analyzes unsaved changes rather than the file on disk.
     const changed = text.replace('c u(a)', 'missing u(a)');
     const edit = new vscode.WorkspaceEdit();
@@ -42,6 +43,24 @@ exports.run = async function run() {
     restore.replace(uri, new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)), text);
     assert.equal(await vscode.workspace.applyEdit(restore),true);
     await doc.save();
+    // Save the visual document through the live webview, then reopen its .yepbd file.
+    let saved;
+    for (let i=0; i<80 && !saved; i++) {
+      await vscode.commands.executeCommand('yepbd.save');
+      await new Promise(resolve=>setTimeout(resolve,150));
+      try { saved=JSON.parse(await fs.readFile(layout,'utf8')); } catch {}
+    }
+    assert.equal(saved?.version,1,'Visual metadata saved at the project-relative path');
+    assert.equal(await fs.readFile(filename,'utf8'),text);
     await vscode.window.tabGroups.close(tab);
+    const layoutUri=vscode.Uri.file(layout);
+    await vscode.commands.executeCommand('vscode.openWith',layoutUri,'yepbd.layout');
+    let layoutTab;
+    for(let i=0;i<50&&!layoutTab;i++){
+      layoutTab=vscode.window.tabGroups.all.flatMap(g=>g.tabs).find(t=>t.input instanceof vscode.TabInputCustom&&t.input.viewType==='yepbd.layout'&&t.input.uri.toString()===layoutUri.toString());
+      if(!layoutTab)await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.ok(layoutTab,'A .yepbd file opens directly as Block Design');
+    await vscode.window.tabGroups.close(layoutTab);
   } finally { await fs.rm(dir,{recursive:true,force:true}); }
 };

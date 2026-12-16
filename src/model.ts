@@ -33,6 +33,7 @@ export interface Node {
     kind: 'instance' | 'top' | 'pl';
     unresolved?: boolean;
     interfaceInstance?: boolean;
+    definition?: Location;
     ports: Port[];
     location: Location;
 }
@@ -83,6 +84,7 @@ export interface Layout {
     collapsed: Record<string, boolean>;
     routes: Record<string, Point[]>;
     masks: Record<string, boolean>;
+    viewport?: Viewport;
 }
 export interface Metadata {
     version: 1;
@@ -102,6 +104,7 @@ export type ToView = {
     dirty: boolean;
     stale: boolean;
     viewport?: Viewport;
+    canBack?: boolean;
 } | {
     type: 'layout';
     revision: number;
@@ -110,7 +113,13 @@ export type ToView = {
     dirty: boolean;
     reset?: boolean;
 } | {
-    type: 'fit';
+    type: 'dirty'; dirty:boolean;
+} | {
+    type: 'reveal';
+    node?: string;
+    signal?: string;
+} | {
+    type: 'fit' | 'requestSave';
 } | {
     type: 'status';
     message: string;
@@ -143,15 +152,29 @@ export type ToHost = {
 } | {
     type: 'navigate';
     revision: number;
+    definition?: boolean;
     node?: string;
     signal?: string;
 } | {
     type: 'viewport';
+    revision:number;
+    module:string;
     viewport: Viewport;
 } | {
     type: 'save';
+    revision?: number; module?: string; positions?: Record<string,Point>; viewport?:Viewport;
 } | {
     type: 'reset';
 } | {
     type: 'refresh';
+} | {
+    type: 'openChild'; revision: number; node: string;
+} | {
+    type: 'back' | 'undo' | 'redo';
+} | {
+    type: 'positions'; revision: number; positions: Record<string, Point>; clearRoutes?: boolean;
+} | {
+    type: 'masks'; revision: number; keys: string[]; masked: boolean;
+} | {
+    type: 'export'; revision: number; svg: string;
 };

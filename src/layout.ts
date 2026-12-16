@@ -8,7 +8,7 @@ const exact = (x: Record<string, unknown>, keys: string[]) => Object.keys(x).len
 const metadataPoint = (x: unknown): x is Point => point(x) && record(x) && exact(x, ['x', 'y']);
 export function parseMetadata(text: string): Metadata { const x: unknown = JSON.parse(text); if (!record(x) || x.version !== 1 || !record(x.modules) || !exact(x, ['version', 'modules']))
     throw Error('Unsupported or invalid metadata version'); const out = emptyMetadata(); for (const [name, value] of Object.entries(x.modules)) {
-    if (!record(value) || !record(value.positions) || !record(value.collapsed) || !record(value.routes) || !(exact(value, ['positions', 'collapsed', 'routes']) || exact(value, ['positions', 'collapsed', 'routes', 'masks']) && record(value.masks)))
+    if (!record(value) || !record(value.positions) || !record(value.collapsed) || !record(value.routes) || Object.keys(value).some(k => !['positions','collapsed','routes','masks','viewport'].includes(k)) || (value.masks !== undefined && !record(value.masks)) || (value.viewport !== undefined && (!viewport(value.viewport) || Object.keys(value.viewport).length !== 3)))
         throw Error('Invalid layout');
     const l = emptyLayout();
     for (const [k, v] of Object.entries(value.positions)) {
@@ -30,9 +30,10 @@ export function parseMetadata(text: string): Metadata { const x: unknown = JSON.
         if (typeof v !== 'boolean') throw Error('Invalid mask');
         if (v) l.masks[k] = true;
     }
+    if (viewport(value.viewport)) l.viewport = {...value.viewport};
     out.modules[name] = l;
 } return out; }
-export function serializeMetadata(m: Metadata): string { const sorted = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)); const modules = Object.fromEntries(Object.entries(m.modules).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, l]) => [k, { positions: sorted(l.positions), collapsed: sorted(l.collapsed), routes: sorted(l.routes), masks: sorted(l.masks) }])); return JSON.stringify({ version: 1, modules }, null, 2) + '\n'; }
+export function serializeMetadata(m: Metadata): string { const sorted = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)); const modules = Object.fromEntries(Object.entries(m.modules).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, l]) => [k, { positions: sorted(l.positions), collapsed: sorted(l.collapsed), routes: sorted(l.routes), masks: sorted(l.masks), ...(l.viewport ? {viewport:l.viewport} : {}) }])); return JSON.stringify({ version: 1, modules }, null, 2) + '\n'; }
 export const groupKey = (node: string, group: string) => JSON.stringify([node, group]);
 export const routeKey = (net: string, port: string) => JSON.stringify([net, port]);
 export function pruneLayout(l: Layout, d: Design): Layout { const out = emptyLayout(), nodes = new Set(d.nodes.map(n => n.id)), groups = new Set(d.nodes.flatMap(n => n.ports.filter(p => p.group).map(p => groupKey(n.id, p.group!)))), routes = new Set(d.nets.flatMap(n => n.endpoints.map(e => routeKey(n.id, e.port)))); for (const [k, v] of Object.entries(l.positions))
@@ -42,6 +43,7 @@ export function pruneLayout(l: Layout, d: Design): Layout { const out = emptyLay
         out.collapsed[k] = v; for (const [k, v] of Object.entries(l.routes))
     if (routes.has(k))
         out.routes[k] = v;
+    if(l.viewport) out.viewport = {...l.viewport};
     // Retain masks across transient source edits and unresolved definitions.
     for (const [k, v] of Object.entries(l.masks)) if (v) out.masks[k] = true;
     return out; }

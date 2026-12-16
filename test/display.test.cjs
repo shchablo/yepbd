@@ -45,7 +45,7 @@ test('a shared port remains visible if one of its connections is unmasked',()=>{
  assert.deepEqual([...hiddenPorts(entries,l)].sort(),['p','q']);
 });
 test('single sidecar migrates old layouts and round-trips masks without losing geometry',()=>{
- const raw=JSON.parse(fs.readFileSync('examples/design.sv.yepbd.json','utf8'));delete raw.modules.top.masks;
+ const raw=JSON.parse(fs.readFileSync('tmp/yepbd/examples/design.yepbd','utf8'));delete raw.modules.top.masks;
  const old=parseMetadata(JSON.stringify(raw));
  const l=old.modules.top;assert.equal(Object.keys(l.masks).length,0);
  const e=instanceEntries(example())[0];l.masks[e.key]=true;

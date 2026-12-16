@@ -106,6 +106,12 @@ export async function resolve(document: vscode.TextDocument): Promise<Context> {
             if (uri)
                 await filelist(uri);
         }
+        if (folder && !listSetting('sources').length && !listSetting('filelists').length) {
+            // Bounded discovery inside the owning workspace; explicit filelists remain preferred.
+            const matches = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.sv'), `{**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/tmp/**${exclude.length ? ','+exclude.join(',') : ''}}`, MAX_FILES+1);
+            if(matches.length>MAX_FILES) warn('Automatic source discovery limited to 500 files; configure yepbd.sources or filelists');
+            for(const uri of matches.sort((a,b)=>a.toString().localeCompare(b.toString())).slice(0,MAX_FILES)) add(uri);
+        }
         if (listSetting('includeDirectories').length)
             warn('Include directories configured; include preprocessing is unsupported', 'info');
     }

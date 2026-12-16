@@ -75,6 +75,32 @@
           "additionalProperties": {
             "type": "boolean"
           }
+        },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y",
+            "zoom"
+          ],
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": -10000000,
+              "maximum": 10000000
+            },
+            "y": {
+              "type": "number",
+              "minimum": -10000000,
+              "maximum": 10000000
+            },
+            "zoom": {
+              "type": "number",
+              "minimum": 0.05,
+              "maximum": 8
+            }
+          }
         }
       }
     }

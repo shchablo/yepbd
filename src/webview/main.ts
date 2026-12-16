@@ -1,368 +1,114 @@
 import type { Design, Layout, Node, Point, Port, ToHost, ToView, Viewport } from '../model';
 import { emptyLayout, groupKey, routeKey } from '../layout.js';
-import { hiddenPorts, instanceEntries, isMasked, maskKey, signalEntries } from '../display.js';
+import { drives, instanceEntries, isMasked, maskKey, nodeVisible, portSide, projectedHiddenPorts, signalEntries, visiblePairs } from '../display.js';
 import type { ListEntry } from '../display.js';
-declare function acquireVsCodeApi(): {
-    postMessage(message: ToHost): void;
-};
-const api = acquireVsCodeApi(), send = (m: ToHost) => api.postMessage(m);
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const svg = document.getElementById('diagram') as unknown as SVGSVGElement;
-const world = document.getElementById('world') as unknown as SVGGElement;
-const ns = 'http://www.w3.org/2000/svg';
-function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, text?: string): SVGElementTagNameMap[K] { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs))
-    e.setAttribute(k, String(v)); if (text !== undefined)
-    e.textContent = text; return e; }
-let design: Design | undefined, layout: Layout = emptyLayout(), revision = 0, view: Viewport = { x: 30, y: 30, zoom: 1 }, selected = '', stale = false, initial = true;
-const positions = new Map<string, Point>(), sizes = new Map<string, {
-    w: number;
-    h: number;
-}>(), anchors = new Map<string, Point>(), nodeEls = new Map<string, SVGGElement>();
-let connections: SVGGElement, blocks: SVGGElement;
-let drag: {
-    kind: 'node' | 'pan' | 'route';
-    id: string;
-    start: Point;
-    original: Point;
-    pointer: number;
-    route?: Point[];
-    index?: number;
-    previousRoute?: Point[];
-} | undefined, frame = 0;
-const setView = () => world.setAttribute('transform', `translate(${view.x} ${view.y}) scale(${view.zoom})`);
-const screen = (e: PointerEvent | WheelEvent): Point => { const r = svg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-const local = (e: PointerEvent | WheelEvent): Point => { const p = screen(e); return { x: (p.x - view.x) / view.zoom, y: (p.y - view.y) / view.zoom }; };
-const saveView = () => send({ type: 'viewport', viewport: view });
-function label(p: Port) { return `${p.direction === 'inout' ? '↔ ' : ''}${p.name}${p.width && p.width > 1 ? ` [${p.width}]` : ''}${p.status === 'constant' ? ` = ${p.constant}` : p.status === 'open' ? ' ○' : p.referenceOnly ? ' · ref' : p.status === 'unknown' ? (p.constant ? ` = ${p.constant} ?` : ' ?') : ''}`; }
-interface Row {
-    label: string;
-    ports: Port[];
-    side: 'left' | 'right';
-    key?: string;
-    closed?: boolean;
+import { freePosition, inside, mergeSegments, overlaps, route } from '../geometry.js';
+import type { Anchor, Rect, Segment } from '../geometry.js';
+declare function acquireVsCodeApi(): {postMessage(message:ToHost):void};
+const api=acquireVsCodeApi(),send=(message:ToHost)=>api.postMessage(message);
+const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
+const svg=document.getElementById('diagram') as unknown as SVGSVGElement;
+const world=document.getElementById('world') as unknown as SVGGElement;
+const NS='http://www.w3.org/2000/svg';
+function el<K extends keyof SVGElementTagNameMap>(tag:K,attrs:Record<string,string|number>={},text?:string):SVGElementTagNameMap[K]{const e=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))e.setAttribute(k,String(v));if(text!==undefined)e.textContent=text;return e;}
+let design:Design|undefined,layout:Layout=emptyLayout(),revision=0,stale=false,view:Viewport={x:20,y:20,zoom:1};
+const positions=new Map<string,Point>(),sizes=new Map<string,{w:number;h:number}>(),anchors=new Map<string,Anchor>(),nodeEls=new Map<string,SVGGElement>(),netEls=new Map<string,SVGGElement>();
+const selected=new Set<string>(),selectedSignals=new Set<string>(),closedList=new Set<string>();
+let fitNext=false;
+let focusNode:string|undefined,signals:ListEntry[]=[],instances:ListEntry[]=[],hidden=new Set<string>(),connections:SVGGElement,blocks:SVGGElement,frame=0,routeFailures=0;
+let lastNodeClick:{id:string;time:number;point:Point}|undefined;
+let drag:{kind:'node';pointer:number;start:Point;original:Map<string,Point>;clicked:string}|{kind:'pan';pointer:number;start:Point;original:Point}|{kind:'route';pointer:number;start:Point;key:string;original:Point;points:Point[];index:number;previous?:Point[]}|undefined;
+const setView=()=>world.setAttribute('transform',`translate(${view.x} ${view.y}) scale(${view.zoom})`);
+const screen=(e:PointerEvent|WheelEvent):Point=>{const r=svg.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};};
+const local=(e:PointerEvent|WheelEvent):Point=>{const p=screen(e);return{x:(p.x-view.x)/view.zoom,y:(p.y-view.y)/view.zoom};};
+const saveView=()=>{if(design)send({type:'viewport',revision,module:design.module,viewport:{...view}});};
+const shown=()=>design?.nodes.filter(n=>nodeVisible(n,layout)&&(n.kind!=='top'||n.ports.length||design!.nodes.length===1))??[];
+const rect=(id:string):Rect|undefined=>{const p=positions.get(id),s=sizes.get(id);return p&&s?{...p,...s}:undefined;};
+const bodies=()=>[...nodeEls.keys()].flatMap(id=>{const r=rect(id);return r?[r]:[];});
+function label(p:Port){return `${p.direction==='inout'?'↔ ':p.direction==='unknown'?'? ':''}${p.name}${p.width&&p.width>1?` [${p.width}]`:''}${p.status==='constant'?` = ${p.constant}`:p.status==='open'?' ○':p.referenceOnly?' · ref':p.status==='unknown'?' ?':''}`;}
+interface Row{label:string;ports:Port[];side:'left'|'right';key?:string;closed?:boolean;}
+function rows(n:Node):Row[]{const out:Row[]=[],groups=new Map<string,Port[]>();for(const p of n.ports){if(hidden.has(p.id))continue;if(p.group){const g=groups.get(p.group)??[];g.push(p);groups.set(p.group,g);}else out.push({label:label(p),ports:[p],side:portSide(p)});}
+    for(const[g,ports]of groups){const key=groupKey(n.id,g),closed=layout.collapsed[key]??false;
+        // Split a collapsed mixed-direction group by side; input/output anchors never change sides.
+        for(const side of ['left','right'] as const){const members=ports.filter(p=>portSide(p)===side);if(!members.length)continue;out.push({label:`${closed?'▸':'▾'} ${g}`,ports:closed?members:[],side,key,closed});if(!closed)for(const p of members)out.push({label:label(p),ports:[p],side});}
+    }return out;
 }
-let signals: ListEntry[] = [], instances: ListEntry[] = [], hidden = new Set<string>();
-const visibleNodes = (d: Design) => d.nodes.filter(n => (n.kind !== 'instance' || !isMasked(layout, maskKey('instance', n.id))) && (n.kind !== 'top' || n.ports.length > 0 || d.nodes.length === 1));
-function rows(n: Node): Row[] { const out: Row[] = [], groups = new Map<string, Port[]>(); for (const p of n.ports) {
-    if (hidden.has(p.id))
-        continue;
-    if (p.group) {
-        const a = groups.get(p.group) ?? [];
-        a.push(p);
-        groups.set(p.group, a);
-    }
-    else
-        out.push({ label: label(p), ports: [p], side: n.kind === 'pl' && p.reference && p.status === 'unknown' ? 'left' : n.kind === 'top' || p.referenceOnly && !p.group || p.direction === 'output' ? 'right' : 'left' });
-} for (const [g, ports] of groups) {
-    const key = groupKey(n.id, g), closed = layout.collapsed[key] ?? false;
-    out.push({ label: `${closed ? '▸' : '▾'} ${g} (${ports[0].interfaceType})`, ports: closed ? ports : [], side: n.kind === 'top' || ports.every(p => p.direction === 'output') ? 'right' : 'left', key, closed });
-    if (!closed)
-        for (const p of ports)
-            out.push({ label: label(p), ports: [p], side: n.kind === 'pl' && p.reference && p.status === 'unknown' ? 'left' : n.kind === 'top' || p.referenceOnly && !p.group || p.direction === 'output' ? 'right' : 'left' });
-} return out; }
-function render() {
-    if (!design)
-        return;
-    signals = signalEntries(design);
-    instances = instanceEntries(design);
-    hidden = hiddenPorts(signals, layout);
-    world.replaceChildren();
-    connections = el('g');
-    blocks = el('g');
-    world.append(connections, blocks);
-    anchors.clear();
-    nodeEls.clear();
-    sizes.clear();
-    const shown = visibleNodes(design);
-    const currentIds = new Set(design.nodes.map(n => n.id));
-    svg.classList.toggle('stale', stale);
-    ($('save') as HTMLButtonElement).disabled = !$('dirty').textContent;
-    ($('reset') as HTMLButtonElement).disabled = stale || !design.nodes.length;
-    // Reserve existing positions first, then append new blocks in a simple grid.
-    for (const n of design.nodes) if (layout.positions[n.id]) positions.set(n.id, {...layout.positions[n.id]});
-    for (const k of positions.keys())
-        if (!currentIds.has(k))
-            positions.delete(k);
-    const geometry = shown.map(n => {
-        const rs = rows(n), left = rs.filter(r => r.side === 'left'), right = rs.filter(r => r.side === 'right');
-        const w = Math.min(800, Math.max(230, 20 + Math.max(0, ...left.map(r => r.label.length)) * 7 + Math.max(0, ...right.map(r => r.label.length)) * 7, n.name.length * 8 + 32, (n.type.length + (n.interfaceInstance ? 12 : n.unresolved ? 13 : 0)) * 7 + 24)), h = 64 + Math.max(left.length, right.length, 1) * 24;
-        sizes.set(n.id, { w, h });
-        return {n, left, right, w, h};
-    });
-    const cellW = geometry.reduce((max,g)=>Math.max(max,g.w),230)+(design.nets.some(n=>n.kind==='reference') ? 180 : 100);
-    const cellH = geometry.reduce((max,g)=>Math.max(max,g.h),120)+60;
-    const bottom = positions.size ? [...positions].reduce((max,[k,p])=>Math.max(max,p.y+(sizes.get(k)?.h ?? 120)),0)+60 : 0;
-    let next = 0, rootRow = 0, otherRow = 0;
-    const roots = new Set(design.nets.filter(n=>n.kind === 'reference').map(n=>n.endpoints[0]?.node));
-    const referenceLayout = positions.size === 0 && roots.size > 0 && shown.some(n=>n.unresolved);
-    for (const {n,left,right,w,h} of geometry) {
-        let p = positions.get(n.id);
-        if (!p) {
-            p = referenceLayout ? roots.has(n.id) ? {x: 0, y: rootRow++ * cellH} : {x: cellW, y: otherRow++ * cellH} : {x: (next % 4) * cellW, y: bottom + Math.floor(next / 4) * cellH};
-            next++;
+function automatic():Map<string,Point>{const nodes=shown(),ids=new Set(nodes.map(n=>n.id)),next=new Map<string,Set<string>>(),incoming=new Map(nodes.map(n=>[n.id,0])),rank=new Map(nodes.map(n=>[n.id,0]));
+    for(const net of design?.nets??[]){if(isMasked(layout,maskKey('net',net.id)))continue;for(const[a,b]of visiblePairs(net,ids)){if(a.node===b.node||nodes.find(n=>n.id===b.node)?.kind==='top'||(!drives(a)&&net.kind!=='reference'))continue;const targets=next.get(a.node)??new Set<string>();if(!targets.has(b.node)){targets.add(b.node);incoming.set(b.node,(incoming.get(b.node)??0)+1);}next.set(a.node,targets);}}
+    const queue=nodes.filter(n=>!incoming.get(n.id)).map(n=>n.id);for(let i=0;i<queue.length;i++)for(const target of next.get(queue[i])??[]){rank.set(target,Math.max(rank.get(target)??0,(rank.get(queue[i])??0)+1));incoming.set(target,incoming.get(target)!-1);if(!incoming.get(target))queue.push(target);}
+    // Feedback cycles stay in their assigned column; they never cause an unbounded ranking loop.
+    const columns=new Map<number,Node[]>();for(const n of nodes){const r=Math.min(rank.get(n.id)??0,30),col=columns.get(r)??[];col.push(n);columns.set(r,col);}
+    let x=0;const out=new Map<string,Point>();for(const[,col]of [...columns].sort(([a],[b])=>a-b)){let y=0,maxW=0;for(const n of col){const s=sizes.get(n.id)!;out.set(n.id,{x,y});y+=s.h+64;maxW=Math.max(maxW,s.w);}x+=maxW+120;}return out;
+}
+function render(){if(!design)return;signals=signalEntries(design);instances=instanceEntries(design);hidden=projectedHiddenPorts(design,layout);world.replaceChildren();connections=el('g');blocks=el('g');world.append(connections,blocks);anchors.clear();nodeEls.clear();sizes.clear();netEls.clear();svg.classList.toggle('stale',stale);
+    const currentIds=new Set(design.nodes.map(n=>n.id));for(const id of positions.keys())if(!currentIds.has(id))positions.delete(id);
+    for(const n of design.nodes)if(layout.positions[n.id])positions.set(n.id,{...layout.positions[n.id]});
+    const geometry=shown().map(n=>{const rs=rows(n),left=rs.filter(r=>r.side==='left'),right=rs.filter(r=>r.side==='right');const w=Math.max(150,Math.max(0,...left.map(r=>r.label.length))*7+Math.max(0,...right.map(r=>r.label.length))*7+32,n.name.length*8+24,n.type.length*7+24),h=52+Math.max(left.length,right.length,1)*20;sizes.set(n.id,{w,h});return{n,left,right,w,h};});
+    const defaults=automatic(),occupied:Rect[]=[];
+    // Existing positions reserve space before adding new nodes. Never overlap block bodies.
+    for(const {n,w,h} of [...geometry].sort((a,b)=>Number(positions.has(b.n.id))-Number(positions.has(a.n.id)))){const p=freePosition(positions.get(n.id)??defaults.get(n.id)!,{w,h},occupied);positions.set(n.id,p);occupied.push({...p,w,h});}
+    for(const {n,left,right,w,h} of geometry){const p=positions.get(n.id)!;const g=el('g',{class:`node ${n.kind}${n.interfaceInstance?' interface':''}${n.unresolved?' unresolved':''}`,transform:`translate(${p.x} ${p.y})`,'data-node':n.id});nodeEls.set(n.id,g);g.append(el('rect',{width:w,height:h,rx:3}),el('text',{x:10,y:19,class:'node-name'},n.name),el('text',{x:10,y:35,class:'node-type'},n.type));g.append(el('title',{},`${n.name} · ${n.type}${n.unresolved?' · definition unresolved':''}${n.definition?' · double-click to open module':''}`));
+        for(const side of ['left','right']as const){const list=side==='left'?left:right;for(const[j,r]of list.entries()){const x=side==='left'?0:w,y=50+j*20,sign=side==='left'?-1:1;const text=el('text',{x:x-sign*10,y:y+4,'text-anchor':side==='left'?'start':'end',class:r.key?'group-label':'port-label'},r.label);g.append(text);text.append(el('title',{},r.label+(r.ports.length===1&&r.ports[0].reference?` — ${r.ports[0].reference}`:'')));
+            let line:SVGLineElement|undefined;if(r.ports.length){line=el('line',{x1:x,x2:x+sign*10,y1:y,y2:y,class:'port-line'});g.append(line);}
+            for(const port of r.ports)anchors.set(port.id,{x:x+sign*10,y,side:sign});
+            const portMenu=(e:MouseEvent)=>{const ids=new Set(r.ports.map(p=>p.id));const entries=signals.filter(item=>item.ports.some(p=>ids.has(p)));if(r.key&&!entries.length){const group=n.ports.filter(p=>p.group&&groupKey(n.id,p.group)===r.key);for(const item of signals)if(item.ports.some(p=>group.some(g=>g.id===p)))entries.push(item);}if(entries.length||r.key)showMenu(e,[...(r.key?[{label:r.closed?'Expand':'Collapse',run:()=>send({type:'collapse',revision,key:r.key!,collapsed:!r.closed})}]:[]),...maskActions(entries)]);};text.addEventListener('contextmenu',portMenu);line?.addEventListener('contextmenu',portMenu);
+            if(r.key){text.addEventListener('pointerdown',e=>e.stopPropagation());text.addEventListener('click',()=>{if(!stale)send({type:'collapse',revision,key:r.key!,collapsed:!r.closed});});}
+        }}blocks.append(g);
+        g.addEventListener('pointerdown',e=>{if(e.button!==0||stale)return;e.stopPropagation();hideMenu();svg.focus({preventScroll:true});if(e.ctrlKey||e.metaKey||e.shiftKey){if(selected.has(n.id))selected.delete(n.id);else selected.add(n.id);}else if(!selected.has(n.id)){selected.clear();selected.add(n.id);}selectedSignals.clear();applySelection();const original=new Map([...selected].flatMap(id=>positions.has(id)&&nodeEls.has(id)?[[id,{...positions.get(id)!}] as [string,Point]]:[]));if(original.size){drag={kind:'node',pointer:e.pointerId,start:local(e),original,clicked:n.id};svg.setPointerCapture(e.pointerId);}});
+        g.addEventListener('contextmenu',e=>{const item=instances.find(i=>i.node===n.id);if(item){if(!selected.has(n.id)){selected.clear();selected.add(n.id);applySelection();}showEntryMenu(e,item);}else showMenu(e,canvasActions());});
+    }drawConnections();setView();renderList();applySelection();updateStatus();
+}
+function anchor(node:string,port:string):Anchor|undefined{const p=positions.get(node),a=anchors.get(port);return p&&a?{x:p.x+a.x,y:p.y+a.y,side:a.side}:undefined;}
+const pathData=(points:Point[])=>points.map((p,i)=>`${i?'L':'M'} ${p.x} ${p.y}`).join(' ');
+function drawConnections(){if(!design)return;connections.replaceChildren();netEls.clear();routeFailures=0;const obstacles=bodies(),ids=new Set(nodeEls.keys()),reserved:Segment[]=[];
+    for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;const pairs=visiblePairs(net,ids),group=el('g',{class:`net-group${net.uncertain||stale?' uncertain':''}`,'data-net':net.id});netEls.set(net.id,group);const paths=new Map<string,Point[][]>(),hits:SVGPathElement[]=[],markers:SVGCircleElement[]=[];const key=maskKey('net',net.id),css=`net${net.uncertain||stale?' uncertain':''}${(net.width??1)>1?' bus':''}`;
+        for(const [a,b]of pairs){const start=anchor(a.node,a.port),end=anchor(b.node,b.port);if(!start||!end)continue;if(start.x===end.x&&start.y===end.y)continue;const rkey=routeKey(net.id,b.port),manual=layout.routes[rkey]??[],points=route(start,end,obstacles,manual,reserved);if(!points){routeFailures++;continue;}
+            // Different covered ranges are not merged into the same visible junction tree.
+            const rangeKey=JSON.stringify([a.range??null,b.range??null]),bucket=paths.get(rangeKey)??[];bucket.push(points);paths.set(rangeKey,bucket);
+            const hit=el('path',{d:pathData(points),class:'net-hit'});hit.append(el('title',{},`${net.name}${b.range?` [${b.range[1]}:${b.range[0]}]`:''}${net.kind==='reference'?' — source reference; direction unverified':net.uncertain?' — uncertain':''}`));hits.push(hit);
+            hit.addEventListener('contextmenu',e=>{const item=signals.find(i=>i.key===key);if(item)showEntryMenu(e,item);});
+            hit.addEventListener('pointerdown',e=>{if(e.button!==0||stale)return;e.stopPropagation();hideMenu();selected.clear();if(!(e.ctrlKey||e.metaKey))selectedSignals.clear();selectedSignals.add(key);applySelection();svg.focus({preventScroll:true});const p=local(e),valid=manual.filter(q=>!obstacles.some(o=>inside(q,o))),editable=valid.length?valid.map(q=>({...q})):[p];const index=editable.reduce((best,q,i)=>Math.hypot(q.x-p.x,q.y-p.y)<Math.hypot(editable[best].x-p.x,editable[best].y-p.y)?i:best,0);drag={kind:'route',pointer:e.pointerId,start:p,key:rkey,original:{...editable[index]},points:editable,index,previous:manual.length?manual.map(q=>({...q})):undefined};svg.setPointerCapture(e.pointerId);});
+            if(selectedSignals.has(key))for(const p of manual)if(!obstacles.some(o=>inside(p,o)))markers.push(el('circle',{cx:p.x,cy:p.y,r:3,class:'waypoint'}));
         }
-        positions.set(n.id, {...p});
-        const g = el('g', { 'class': `node ${n.kind}${n.unresolved ? ' unresolved' : ''}${selected === n.id ? ' selected' : ''}`, transform: `translate(${p.x} ${p.y})`, 'data-node': n.id });
-        nodeEls.set(n.id, g);
-        g.append(el('rect', { width: w, height: h, rx: 4 }), el('text', { x: 12, y: 22, 'class': 'node-name' }, n.name), el('text', { x: 12, y: 42, 'class': 'node-type' }, n.type + (n.interfaceInstance ? ' · interface' : n.unresolved ? ' · unresolved' : '')));
-        for (const side of ['left', 'right'] as const) {
-            const list = side === 'left' ? left : right;
-            for (const [j, r] of list.entries()) {
-                const x = side === 'left' ? 0 : w, y = 62 + j * 24;
-                const line = el('line', { x1: x, x2: x + (side === 'left' ? -10 : 10), y1: y, y2: y, 'class': 'port-line' });
-                const text = el('text', { x: x + (side === 'left' ? 12 : -12), y: y + 4, 'text-anchor': side === 'left' ? 'start' : 'end', 'class': r.key ? 'group-label' : 'port-label' }, r.label);
-                text.append(el('title', {}, r.label + (r.ports.length === 1 && r.ports[0].reference ? ` — source: ${r.ports[0].reference}` : '')));
-                g.append(line, text);
-                const portMenu = (e: MouseEvent) => {
-                    const ids = new Set(r.ports.map(p => p.id));
-                    const entries = signals.filter(item => item.ports.some(p => ids.has(p)));
-                    if (entries.length) { e.stopPropagation(); showMenu(e, entries.map(item => maskAction(item, entries.length > 1))); }
-                };
-                text.addEventListener('contextmenu', portMenu);
-                line.addEventListener('contextmenu', portMenu);
-                if (r.key) {
-                    text.addEventListener('pointerdown', e => e.stopPropagation());
-                    text.addEventListener('click', () => { if (!stale) send({ type: 'collapse', revision, key: r.key!, collapsed: !r.closed }); });
-                }
-                for (const port of r.ports) {
-                    anchors.set(port.id, { x: x + (side === 'left' ? -10 : 10), y });
-                }
-            }
-        }
-        blocks.append(g);
-        g.addEventListener('pointerdown', e => { if (e.button !== 0 || stale)
-            return; e.stopPropagation(); selected = n.id; for (const [id, elem] of nodeEls)
-            elem.classList.toggle('selected', id === selected); drag = { kind: 'node', id: n.id, start: local(e), original: { ...positions.get(n.id)! }, pointer: e.pointerId }; svg.setPointerCapture(e.pointerId); });
-        g.addEventListener('contextmenu', e => {
-            e.preventDefault(); e.stopPropagation();
-            const item = instances.find(i => i.node === n.id);
-            if (item) showEntryMenu(e, item);
-        });
-    }
-    drawConnections();
-    setView();
-    renderList();
-    updateStatus();
+        for(const bucket of paths.values()){const merged=mergeSegments(bucket);reserved.push(...merged.segments);const d=merged.segments.map(s=>pathData([s.a,s.b])).join(' ');if(d)group.append(el('path',{d,class:css}));for(const p of merged.junctions)group.append(el('circle',{cx:p.x,cy:p.y,r:3,class:'junction'}));}
+        group.append(...hits,...markers);if(group.childNodes.length){group.addEventListener('pointerenter',()=>group.classList.add('hover'));group.addEventListener('pointerleave',()=>group.classList.remove('hover'));connections.append(group);}
+    }applySelection();updateStatus();
 }
-function anchor(node: string, port: string): Point | undefined { const p = positions.get(node), a = anchors.get(port); return p && a ? { x: p.x + a.x, y: p.y + a.y } : undefined; }
-function ortho(points: Point[]): string { if (!points.length)
-    return ''; let d = `M ${points[0].x} ${points[0].y}`; for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1], b = points[i];
-    d += ` H ${b.x} V ${b.y}`;
-} return d; }
-function drawConnections() { if (!design)
-    return; connections.replaceChildren(); let referenceIndex = 0; for (const net of design.nets) {
-    if (isMasked(layout, maskKey('net', net.id))) continue;
-    const lane = net.kind === 'reference' ? 25 + (referenceIndex++ % 10) * 12 : 35;
-    const visible = net.endpoints.flatMap(e => { const p = anchor(e.node, e.port); return p ? [{ ...e, p }] : []; });
-    if (visible.length < 2)
-        continue;
-    // A reference has no electrical driver; choose its first visible endpoint only for routing.
-    const drivers = net.kind === 'reference' ? visible.slice(0, 1) : visible.filter(e => e.role === 'driver' || e.role === 'both');
-    const overlap = (a: typeof visible[number], b: typeof visible[number]) => !a.range || !b.range || a.range[0] <= b.range[1] && b.range[0] <= a.range[1];
-    const drawn = new Set<string>();
-    for (const source of drivers) {
-        const others = visible.filter(e => e.port !== source.port && overlap(source, e));
-        if (!others.length)
-            continue;
-        const sourceSide = (anchors.get(source.port)?.x ?? 0) < 0 ? -1 : 1;
-        const trunk = { x: source.p.x + lane * sourceSide, y: source.p.y };
-        const stem = el('path', { d: ortho([source.p, trunk]), class: `net${net.uncertain || stale ? ' uncertain' : ''}` });
-        connections.append(stem);
-        if (others.length > 1)
-            connections.append(el('circle', { cx: trunk.x, cy: trunk.y, r: 3, class: 'junction' }));
-        for (const target of others) {
-            const pair = JSON.stringify([source.port, target.port].sort());
-            if (drawn.has(pair))
-                continue;
-            drawn.add(pair);
-            const key = routeKey(net.id, target.port);
-            const targetSide = (anchors.get(target.port)?.x ?? 0) < 0 ? -1 : 1;
-            const approach = target.p.x + 30 * targetSide;
-            const points = layout.routes[key] ?? [{ x: trunk.x, y: target.p.y }, { x: approach, y: target.p.y }];
-            const branch = ortho([trunk, ...points, {x: approach, y: target.p.y}, target.p]);
-            const path = el('path', { d: branch, class: `net${net.uncertain || stale ? ' uncertain' : ''}${(net.width ?? 1) > 1 ? ' bus' : ''}` });
-            path.append(el('title', {}, `${net.name}${target.range ? ` [${target.range[1]}:${target.range[0]}]` : ''}${net.kind === 'reference' ? ' — source reference only; electrical connectivity unverified' : net.uncertain ? ' — uncertain' : ''}`));
-            connections.append(path);
-            const hit = el('path', { d: branch, class: 'net-hit' });
-            hit.append(path.querySelector('title')!.cloneNode(true));
-            connections.append(hit);
-            hit.addEventListener('contextmenu', e => { const item = signals.find(i => i.key === maskKey('net', net.id)); if (item) showEntryMenu(e, item); });
-            hit.addEventListener('pointerdown', e => { if (e.button !== 0 || stale)
-                return; e.stopPropagation(); const p = local(e); let index = 0; if (points.length)
-                index = points.reduce((best, q, i) => Math.hypot(q.x - p.x, q.y - p.y) < Math.hypot(points[best].x - p.x, points[best].y - p.y) ? i : best, 0); const route = points.map(q => ({ ...q })); if (!route.length)
-                route.push(p); drag = { kind: 'route', id: key, start: p, original: { ...route[index] }, pointer: e.pointerId, route, index, previousRoute: layout.routes[key]?.map(q => ({...q})) }; svg.setPointerCapture(e.pointerId); });
-            if (layout.routes[key])
-                for (const q of points)
-                    connections.append(el('circle', { cx: q.x, cy: q.y, r: 3, class: 'waypoint' }));
-        }
-    }
-} }
-function renderList() {
-    const list = $('items'); list.replaceChildren();
-    const q = ($('filter') as HTMLInputElement).value.toLowerCase(), filter = ($('mask-filter') as HTMLSelectElement).value;
-    const source = ($('list-kind') as HTMLSelectElement).value === 'instances' ? instances : signals;
-    const groups = new Map<string, ListEntry[]>();
-    let count = 0;
-    for (const item of source) {
-        const masked = isMasked(layout, item.key);
-        if (filter === 'visible' && masked || filter === 'masked' && !masked) continue;
-        if (!`${item.group} ${item.name} ${item.detail}`.toLowerCase().includes(q)) continue;
-        const group = groups.get(item.group) ?? []; group.push(item); groups.set(item.group, group); count++;
-    }
-    const fragment = document.createDocumentFragment();
-    for (const [group, entries] of [...groups].sort(([a],[b]) => a.localeCompare(b))) {
-        if (source === signals) {
-            const h = document.createElement('div'); h.className = 'list-group'; h.textContent = group || 'Signals'; fragment.append(h);
-        }
-        for (const item of entries.sort((a,b) => a.name.localeCompare(b.name))) {
-            const row = document.createElement('button'); row.type = 'button'; row.className = `list-row${isMasked(layout, item.key) ? ' masked' : ''}`; row.dataset.key = item.key;
-            const name = document.createElement('span'); name.className = 'name'; name.textContent = item.name;
-            const detail = document.createElement('span'); detail.className = 'detail'; detail.textContent = item.detail;
-            const state = document.createElement('span'); state.className = 'mask-state'; state.textContent = isMasked(layout, item.key) ? 'Masked' : '';
-            row.append(name, detail, state); row.title = 'Right-click for actions';
-            row.addEventListener('contextmenu', e => showEntryMenu(e, item));
-            row.addEventListener('keydown', e => { if (e.key === 'ContextMenu' || e.shiftKey && e.key === 'F10') { e.preventDefault(); const r = row.getBoundingClientRect(); showEntryMenu(new MouseEvent('contextmenu', {clientX: r.left, clientY: r.bottom, cancelable: true}), item); } });
-            row.addEventListener('click', () => { if (item.node) { selected = item.node; for (const [id, elem] of nodeEls) elem.classList.toggle('selected', id === selected); } });
-            row.addEventListener('dblclick', () => navigate(item));
-            fragment.append(row);
-        }
-    }
-    if (!count) { const empty = document.createElement('div'); empty.className = 'empty-list'; empty.textContent = 'No matching items'; fragment.append(empty); }
-    list.append(fragment);
-    $('list-count').textContent = `${count} / ${source.length}`;
-}
-function updateStatus() {
-    if (!design) return;
-    $('status').textContent = stale ? 'STALE — source analysis incomplete' : `${visibleNodes(design).length} blocks · ${signals.length} signals · ${signals.filter(e=>isMasked(layout,e.key)).length} masked signals · ${instances.filter(e=>isMasked(layout,e.key)).length} masked instances · ${design.diagnostics.length} diagnostics`;
-}
-function navigate(item: ListEntry) {
-    if (!stale && item.location) send(item.node ? {type: 'navigate', revision, node: item.node} : {type: 'navigate', revision, signal: item.key});
-}
-interface MenuAction { label: string; run: () => void; }
-function maskAction(item: ListEntry, named = false): MenuAction {
-    const masked = isMasked(layout, item.key);
-    return {label: `${masked ? 'Unmask' : 'Mask'}${named ? ` ${item.name}` : ''}`, run: () => send({type: 'mask', revision, key: item.key, masked: !masked})};
-}
-function showEntryMenu(e: MouseEvent, item: ListEntry) {
-    const actions = [maskAction(item)];
-    if (item.location) actions.unshift({label: item.node ? 'Go to Instance' : 'Go to Source', run: () => navigate(item)});
-    showMenu(e, actions);
-}
-function showMenu(e: MouseEvent, actions: MenuAction[]) {
-    e.preventDefault(); e.stopPropagation(); hideMenu();
-    if (stale) return;
-    const menu = $('context'); menu.replaceChildren();
-    for (const action of actions) { const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role','menuitem'); b.textContent = action.label; b.addEventListener('click', () => { hideMenu(); action.run(); }); menu.append(b); }
-    menu.hidden = false;
-    menu.style.left = `${Math.max(0, Math.min(e.clientX, window.innerWidth - menu.offsetWidth))}px`;
-    menu.style.top = `${Math.max(0, Math.min(e.clientY, window.innerHeight - menu.offsetHeight))}px`;
-    menu.querySelector('button')?.focus();
-}
-function fit() {
-    if (!nodeEls.size) return;
-    const bounds = world.getBBox();
-    const r = svg.getBoundingClientRect();
-    view.zoom = Math.max(.05, Math.min(2, (r.width - 80) / Math.max(1, bounds.width), (r.height - 80) / Math.max(1, bounds.height)));
-    view.x = (r.width - bounds.width * view.zoom) / 2 - bounds.x * view.zoom;
-    view.y = (r.height - bounds.height * view.zoom) / 2 - bounds.y * view.zoom;
-    setView(); saveView();
-}
-svg.addEventListener('pointerdown', e => { if (e.button !== 0 && e.button !== 1)
-    return; hideMenu(); drag = { kind: 'pan', id: '', start: screen(e), original: { x: view.x, y: view.y }, pointer: e.pointerId }; svg.setPointerCapture(e.pointerId); });
-svg.addEventListener('pointermove', e => { if (!drag || drag.pointer !== e.pointerId)
-    return; const p = drag.kind === 'pan' ? screen(e) : local(e), q = { x: drag.original.x + p.x - drag.start.x, y: drag.original.y + p.y - drag.start.y }; if (drag.kind === 'pan') {
-    view.x = q.x;
-    view.y = q.y;
-    setView();
-}
-else if (drag.kind === 'node') {
-    positions.set(drag.id, q);
-    nodeEls.get(drag.id)?.setAttribute('transform', `translate(${q.x} ${q.y})`);
-}
-else {
-    drag.route![drag.index!] = q;
-    layout.routes[drag.id] = drag.route!;
-} if (drag.kind !== 'pan' && !frame)
-    frame = requestAnimationFrame(() => { frame = 0; drawConnections(); }); });
-function end(e: PointerEvent, cancel = false) { if (!drag || drag.pointer !== e.pointerId)
-    return; const d = drag; drag = undefined; if (d.kind === 'node') {
-    if (cancel) {
-        positions.set(d.id, d.original);
-        render();
-    }
-    else {
-        const p = positions.get(d.id)!;
-        if (p.x !== d.original.x || p.y !== d.original.y)
-            send({ type: 'move', revision, node: d.id, point: p });
-    }
-}
-else if (d.kind === 'route') {
-    const p = d.route![d.index!];
-    if (!cancel && (p.x !== d.original.x || p.y !== d.original.y)) send({ type: 'route', revision, key: d.id, points: d.route! });
-    else {
-        if (d.previousRoute) layout.routes[d.id] = d.previousRoute;
-        else delete layout.routes[d.id];
-        drawConnections();
-    }
-}
-else
-    saveView(); }
-svg.addEventListener('pointerup', e => end(e));
-svg.addEventListener('pointercancel', e => end(e, true));
-svg.addEventListener('wheel', e => { e.preventDefault(); const p = local(e), s = screen(e); view.zoom = Math.max(.05, Math.min(8, view.zoom * Math.exp(-e.deltaY * .001))); view.x = s.x - p.x * view.zoom; view.y = s.y - p.y * view.zoom; setView(); saveView(); }, { passive: false });
-function hideMenu() { $('context').hidden = true; }
-document.addEventListener('pointerdown', e => { if (!(e.target as HTMLElement).closest('#context'))
-    hideMenu(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape')
-    hideMenu(); });
-$('fit').addEventListener('click', fit);
-$('save').addEventListener('click', () => send({ type: 'save' }));
-$('reset').addEventListener('click', () => send({ type: 'reset' }));
-$('refresh').addEventListener('click', () => send({ type: 'refresh' }));
-$('modules').addEventListener('change', () => send({ type: 'select', module: ($('modules') as HTMLSelectElement).value }));
-$('filter').addEventListener('input', renderList);
-$('list-kind').addEventListener('change', renderList);
-$('mask-filter').addEventListener('change', renderList);
-$('toggle-list').addEventListener('click', () => { const panel = $('list-panel'); panel.hidden = !panel.hidden; $('toggle-list').setAttribute('aria-expanded', String(!panel.hidden)); });
-function dirty(value: boolean) { $('dirty').textContent = value ? '● Unsaved layout' : ''; ($('save') as HTMLButtonElement).disabled = !value; }
-window.addEventListener('message', e => { const m = e.data as ToView; if (m.type === 'design') {
-    if (m.revision < revision)
-        return;
-    drag = undefined;
-    revision = m.revision;
-    const switched = design?.module !== m.design.module;
-    if (switched) positions.clear();
-    design = m.design;
-    layout = m.layout;
-    stale = m.stale; hideMenu();
-    const s = $('modules') as HTMLSelectElement;
-    s.replaceChildren(...m.modules.map(n => { const o = document.createElement('option'); o.textContent = n; o.value = n; return o; }));
-    s.value = design.module;
-    dirty(m.dirty);
-    render();
-    if (initial && design.nodes.length) {
-        initial = false;
-        if (m.viewport) {
-            view = m.viewport;
-            setView();
-        }
-        else
-            fit();
-    } else if (switched && !stale) fit();
-}
-else if (m.type === 'layout') {
-    if (m.revision !== revision || m.module !== design?.module) return;
-    drag = undefined;
-    layout = m.layout;
-    hideMenu();
-    dirty(m.dirty);
-    if (m.reset)
-        positions.clear();
-    render();
-}
-else if (m.type === 'fit')
-    fit();
-else if (m.type === 'status')
-    $('status').textContent = m.message; });
-send({ type: 'ready' });
+function applySelection(){const linked=new Set<string>(),focus=new Set<string>(focusNode?[focusNode]:[]);for(const net of design?.nets??[]){const chosen=selectedSignals.has(maskKey('net',net.id)),related=focusNode&&net.endpoints.some(e=>e.node===focusNode);if(chosen)for(const e of net.endpoints)linked.add(e.node);if(related)for(const e of net.endpoints)focus.add(e.node);const g=netEls.get(net.id);g?.classList.toggle('selected',chosen);g?.classList.toggle('dimmed',!!focusNode&&!related);}for(const[id,g]of nodeEls){g.classList.toggle('selected',selected.has(id));g.classList.toggle('linked',linked.has(id));g.classList.toggle('dimmed',!!focusNode&&!focus.has(id));}for(const row of $('items').querySelectorAll<HTMLButtonElement>('.list-row'))row.classList.toggle('selected',selectedSignals.has(row.dataset.key??'')||instances.some(i=>i.key===row.dataset.key&&i.node&&selected.has(i.node)));}
+function renderList(){const list=$('items');list.replaceChildren();const q=$<HTMLInputElement>('filter').value.toLowerCase(),filter=$<HTMLSelectElement>('mask-filter').value,source=$<HTMLSelectElement>('list-kind').value==='instances'?instances:signals,groups=new Map<string,ListEntry[]>();let count=0;
+    for(const item of source){const masked=isMasked(layout,item.key);if(filter==='visible'&&masked||filter==='masked'&&!masked||!`${item.group} ${item.name} ${item.detail}`.toLowerCase().includes(q))continue;const group=groups.get(item.group)??[];group.push(item);groups.set(item.group,group);count++;}
+    const fragment=document.createDocumentFragment();for(const[group,entries]of [...groups].sort(([a],[b])=>a.localeCompare(b))){if(source===signals){const h=document.createElement('button');h.className='list-group';h.textContent=`${closedList.has(group)?'▸':'▾'} ${group||'Signals'}`;h.addEventListener('click',()=>{if(closedList.has(group))closedList.delete(group);else closedList.add(group);renderList();});h.addEventListener('contextmenu',e=>showMenu(e,[{label:closedList.has(group)?'Expand':'Collapse',run:()=>h.click()},...maskActions(signals.filter(i=>i.group===group))]));fragment.append(h);if(closedList.has(group)&&!q)continue;}
+        for(const item of entries.sort((a,b)=>a.name.localeCompare(b.name))){const row=document.createElement('button');row.type='button';row.className=`list-row${isMasked(layout,item.key)?' masked':''}`;row.dataset.key=item.key;const name=document.createElement('span');name.className='name';name.textContent=item.name;const detail=document.createElement('span');detail.className='detail';detail.textContent=item.detail;const state=document.createElement('span');state.className='mask-state';state.textContent=isMasked(layout,item.key)?'Masked':'';row.append(name,detail,state);row.title=item.detail;
+            row.addEventListener('click',e=>{if(!(e.ctrlKey||e.metaKey||e.shiftKey)){selected.clear();selectedSignals.clear();}const set=item.node?selected:selectedSignals,id=item.node??item.key;if(set.has(id)&&(e.ctrlKey||e.metaKey||e.shiftKey))set.delete(id);else set.add(id);applySelection();});row.addEventListener('dblclick',()=>{const n=design?.nodes.find(n=>n.id===item.node);if(n?.definition)send({type:'openChild',revision,node:n.id});else navigate(item);});row.addEventListener('contextmenu',e=>{if(item.node?!selected.has(item.node):!selectedSignals.has(item.key)){selected.clear();selectedSignals.clear();if(item.node)selected.add(item.node);else selectedSignals.add(item.key);applySelection();}showEntryMenu(e,item);});row.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){const r=row.getBoundingClientRect();showEntryMenu(new MouseEvent('contextmenu',{clientX:r.left,clientY:r.bottom,cancelable:true}),item);}});fragment.append(row);
+        }}if(!count){const empty=document.createElement('div');empty.className='empty-list';empty.textContent='No matching items';fragment.append(empty);}list.append(fragment);$('list-count').textContent=`${count}/${source.length}`;applySelection();}
+function updateStatus(message?:string){const text=message??(stale?'STALE — source analysis incomplete':routeFailures?`${routeFailures} connection routes unavailable — move blocks or use Auto Layout`: '');$('status').textContent=text;$('status').hidden=!text;}
+function navigate(item:ListEntry){if(!stale&&item.location)send(item.node?{type:'navigate',revision,node:item.node}:{type:'navigate',revision,signal:item.key});}
+interface MenuAction{label:string;run:()=>void;}
+function maskActions(items:ListEntry[]):MenuAction[]{if(!items.length)return[];const visible=items.filter(i=>!isMasked(layout,i.key)),masked=items.filter(i=>isMasked(layout,i.key));const action=(entries:ListEntry[],mask:boolean):MenuAction=>({label:`${mask?'Mask':'Unmask'}${items.length>1?' selection':''}`,run:()=>send({type:'masks',revision,keys:entries.map(i=>i.key),masked:mask})});return[...(visible.length?[action(visible,true)]:[]),...(masked.length?[action(masked,false)]:[])];}
+function showEntryMenu(e:MouseEvent,item:ListEntry){const entries=item.node?instances.filter(i=>i.node&&(selected.has(i.node)||i.key===item.key)):signals.filter(i=>selectedSignals.has(i.key)||i.key===item.key);const actions:MenuAction[]=[];if(item.location)actions.push({label:item.node?'Go to Instance':'Go to Source',run:()=>navigate(item)});const n=design?.nodes.find(n=>n.id===item.node);if(n?.definition)actions.push({label:'Open Block Design',run:()=>send({type:'openChild',revision,node:n.id})},{label:'Go to Definition',run:()=>send({type:'navigate',revision,node:n.id,definition:true})});if(n)actions.push({label:focusNode===n.id?'Clear Focus':'Focus',run:()=>{focusNode=focusNode===n.id?undefined:n.id;applySelection();}});actions.push(...maskActions(entries));if(item.node&&selected.size>1)actions.push({label:'Align left',run:()=>align('x')},{label:'Align top',run:()=>align('y')});showMenu(e,actions);}
+function align(axis:'x'|'y'){const ids=[...selected].filter(id=>nodeEls.has(id));if(ids.length<2)return;const value=Math.min(...ids.map(id=>positions.get(id)![axis])), proposed=Object.fromEntries(ids.map(id=>[id,{...positions.get(id)!,[axis]:value}]));const rects=[...nodeEls.keys()].map(id=>({...proposed[id]??positions.get(id)!,...sizes.get(id)!}));if(rects.some((r,i)=>rects.slice(i+1).some(q=>overlaps(r,q,24)))){updateStatus('Alignment would overlap blocks');return;}send({type:'positions',revision,positions:proposed});}
+function autoLayout(){if(stale)return;const p=automatic();fitNext=true;send({type:'positions',revision,positions:Object.fromEntries(p),clearRoutes:true});}
+function exportSvg(){if(!design||!nodeEls.size)return;const clone=world.cloneNode(true) as SVGGElement,original=[world,...world.querySelectorAll<SVGElement>('*')],copies=[clone,...clone.querySelectorAll<SVGElement>('*')];for(let i=0;i<original.length;i++){const css=getComputedStyle(original[i]);for(const prop of ['fill','stroke','stroke-width','stroke-dasharray','font-size','font-weight','font-family','opacity','text-anchor'])copies[i].setAttribute(prop,css.getPropertyValue(prop));}clone.removeAttribute('transform');for(const e of clone.querySelectorAll('.net-hit,.waypoint'))e.remove();const b=world.getBBox(),out=el('svg',{xmlns:NS,viewBox:`${b.x-12} ${b.y-12} ${b.width+24} ${b.height+24}`,width:Math.ceil(b.width+24),height:Math.ceil(b.height+24)});out.append(clone);send({type:'export',revision,svg:new XMLSerializer().serializeToString(out)});}
+function canvasActions():MenuAction[]{return[{label:'Fit to View',run:()=>fit()},{label:'Auto Layout',run:autoLayout},{label:'Save Layout',run:save},{label:'Reset Layout',run:()=>send({type:'reset'})},{label:'Refresh',run:()=>send({type:'refresh'})},{label:'Undo',run:()=>send({type:'undo'})},{label:'Redo',run:()=>send({type:'redo'})},{label:'Export SVG',run:exportSvg}];}
+function showMenu(e:MouseEvent,actions:MenuAction[]){e.preventDefault();e.stopPropagation();hideMenu();if(!actions.length||stale)return;const menu=$('context');menu.replaceChildren();for(const a of actions){const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitem');b.textContent=a.label;b.addEventListener('click',()=>{hideMenu();a.run();});menu.append(b);}menu.hidden=false;menu.style.left=`${Math.max(0,Math.min(e.clientX,window.innerWidth-menu.offsetWidth))}px`;menu.style.top=`${Math.max(0,Math.min(e.clientY,window.innerHeight-menu.offsetHeight))}px`;menu.querySelector('button')?.focus();}
+function hideMenu(){$('context').hidden=true;}
+function fit(persist=true){if(!nodeEls.size)return;const b=world.getBBox(),r=svg.getBoundingClientRect();view.zoom=Math.max(.05,Math.min(2,(r.width-32)/Math.max(1,b.width),(r.height-32)/Math.max(1,b.height)));view.x=(r.width-b.width*view.zoom)/2-b.x*view.zoom;view.y=(r.height-b.height*view.zoom)/2-b.y*view.zoom;setView();if(persist)saveView();}
+function save(){if(!design||stale)return;send({type:'save',revision,module:design.module,positions:Object.fromEntries([...positions].filter(([id])=>nodeEls.has(id))),viewport:{...view}});}
+svg.addEventListener('contextmenu',e=>showMenu(e,canvasActions()));svg.addEventListener('pointerdown',e=>{if(e.button!==0&&e.button!==1)return;hideMenu();svg.focus({preventScroll:true});if(e.button===0){selected.clear();selectedSignals.clear();focusNode=undefined;applySelection();}drag={kind:'pan',pointer:e.pointerId,start:screen(e),original:{x:view.x,y:view.y}};svg.setPointerCapture(e.pointerId);});
+svg.addEventListener('pointermove',e=>{if(!drag||drag.pointer!==e.pointerId)return;const p=drag.kind==='pan'?screen(e):local(e),dx=p.x-drag.start.x,dy=p.y-drag.start.y;
+    if(drag.kind==='pan'){view.x=drag.original.x+dx;view.y=drag.original.y+dy;setView();return;}
+    if(drag.kind==='node'){const original=drag.original,stationary=[...nodeEls.keys()].filter(id=>!original.has(id)).flatMap(id=>{const r=rect(id);return r?[r]:[];});const proposed=[...original].map(([id,q])=>[id,{x:Math.round((q.x+dx)/8)*8,y:Math.round((q.y+dy)/8)*8}] as const);if(proposed.some(([id,q])=>stationary.some(o=>overlaps({...q,...sizes.get(id)!},o,24))))return;for(const[id,q]of proposed){positions.set(id,q);nodeEls.get(id)?.setAttribute('transform',`translate(${q.x} ${q.y})`);}}
+    else{drag.points[drag.index]={x:Math.round((drag.original.x+dx)/4)*4,y:Math.round((drag.original.y+dy)/4)*4};layout.routes[drag.key]=drag.points;}
+    if(!frame)frame=requestAnimationFrame(()=>{frame=0;drawConnections();});});
+function end(e:PointerEvent,cancel=false){if(!drag||drag.pointer!==e.pointerId)return;const d=drag;drag=undefined;if(d.kind==='node'){if(cancel){for(const[id,p]of d.original)positions.set(id,p);render();}else{const changes=Object.fromEntries([...d.original].filter(([id,p])=>{const q=positions.get(id)!;return p.x!==q.x||p.y!==q.y;}).map(([id])=>[id,positions.get(id)!]));if(Object.keys(changes).length){lastNodeClick=undefined;send({type:'positions',revision,positions:changes});}else if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey){const p=local(e),now=performance.now(),previous=lastNodeClick;lastNodeClick={id:d.clicked,time:now,point:p};if(previous?.id===d.clicked&&now-previous.time<400&&Math.hypot(p.x-previous.point.x,p.y-previous.point.y)<8){lastNodeClick=undefined;if(design?.nodes.find(n=>n.id===d.clicked)?.definition)send({type:'openChild',revision,node:d.clicked});}}}}
+    else if(d.kind==='route'){const p=d.points[d.index];if(!cancel&&(p.x!==d.original.x||p.y!==d.original.y)&&!bodies().some(r=>inside(p,r)))send({type:'route',revision,key:d.key,points:d.points});else{if(d.previous)layout.routes[d.key]=d.previous;else delete layout.routes[d.key];drawConnections();}}
+    else if(!cancel&&(view.x!==d.original.x||view.y!==d.original.y))saveView();}
+svg.addEventListener('pointerup',e=>end(e));svg.addEventListener('pointercancel',e=>end(e,true));svg.addEventListener('wheel',e=>{e.preventDefault();const p=local(e),s=screen(e);view.zoom=Math.max(.05,Math.min(8,view.zoom*Math.exp(-e.deltaY*.001)));view.x=s.x-p.x*view.zoom;view.y=s.y-p.y*view.zoom;setView();saveView();},{passive:false});
+document.addEventListener('pointerdown',e=>{if(!(e.target as Element).closest('#context'))hideMenu();});document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideMenu();selected.clear();selectedSignals.clear();focusNode=undefined;applySelection();return;}if((e.target as Element).closest('input,select,textarea,#context'))return;const ctrl=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();if(ctrl&&['s','z','y'].includes(key)){e.preventDefault();if(key==='s')save();else send({type:key==='y'||e.shiftKey?'redo':'undo'});}else if(key==='f'&&!ctrl){e.preventDefault();fit();}});
+$('fit').addEventListener('click',()=>fit());$('save').addEventListener('click',save);$('back').addEventListener('click',()=>send({type:'back'}));$('modules').addEventListener('change',()=>send({type:'select',module:$<HTMLSelectElement>('modules').value}));for(const id of ['filter','list-kind','mask-filter'])$(id).addEventListener(id==='filter'?'input':'change',renderList);
+const panel=$('list-panel'),splitter=$('splitter');$('toggle-list').addEventListener('click',()=>{const closed=panel.classList.toggle('collapsed');$('toggle-list').textContent=closed?'⌃':'⌄';$('toggle-list').setAttribute('aria-expanded',String(!closed));});let resizing:number|undefined;splitter.addEventListener('pointerdown',e=>{resizing=e.pointerId;splitter.setPointerCapture(e.pointerId);panel.classList.remove('collapsed');$('toggle-list').textContent='⌄';$('toggle-list').setAttribute('aria-expanded','true');});splitter.addEventListener('pointermove',e=>{if(resizing!==e.pointerId)return;const height=Math.max(84,Math.min(window.innerHeight*.65,window.innerHeight-e.clientY));panel.style.setProperty('--list-height',`${height}px`);});splitter.addEventListener('pointerup',()=>resizing=undefined);splitter.addEventListener('pointercancel',()=>resizing=undefined);splitter.addEventListener('keydown',e=>{if(!['ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();panel.style.setProperty('--list-height',`${Math.max(84,Math.min(window.innerHeight*.65,panel.clientHeight+(e.key==='ArrowUp'?24:-24)))}px`);});
+function dirty(value:boolean){$('dirty').textContent=value?'●':'';$<HTMLButtonElement>('save').disabled=!value;}
+window.addEventListener('message',e=>{const m=e.data as ToView;if(m.type==='design'){if(m.revision<revision)return;drag=undefined;const switched=design?.module!==m.design.module;revision=m.revision;if(switched){positions.clear();selected.clear();selectedSignals.clear();focusNode=undefined;closedList.clear();}design=m.design;layout=m.layout;stale=m.stale;hideMenu();const s=$<HTMLSelectElement>('modules');s.replaceChildren(...m.modules.map(n=>{const o=document.createElement('option');o.textContent=n;o.value=n;return o;}));s.value=design.module;s.hidden=m.modules.length<2;$('module-name').hidden=!s.hidden;$('module-name').textContent=design.module;$('back').hidden=!m.canBack;dirty(m.dirty);render();if(switched){if(m.viewport){view={...m.viewport};setView();}else fit(false);}}
+    else if(m.type==='layout'){if(m.revision!==revision||m.module!==design?.module)return;drag=undefined;layout=m.layout;hideMenu();dirty(m.dirty);if(m.reset){positions.clear();if(layout.viewport)view={...layout.viewport};}render();if(fitNext){fitNext=false;fit();}}
+    else if(m.type==='dirty')dirty(m.dirty);else if(m.type==='reveal'){selected.clear();selectedSignals.clear();if(m.signal)selectedSignals.add(m.signal);if(m.node)selected.add(m.node);applySelection();const id=m.node;if(id){const p=positions.get(id);if(p){const r=svg.getBoundingClientRect();view.x=r.width/2-(p.x+(sizes.get(id)?.w??0)/2)*view.zoom;view.y=r.height/2-(p.y+(sizes.get(id)?.h??0)/2)*view.zoom;setView();}}}else if(m.type==='fit')fit();else if(m.type==='requestSave')save();else if(m.type==='status')updateStatus(m.message);});
+send({type:'ready'});

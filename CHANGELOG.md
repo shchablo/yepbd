@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.0-rc.1
+
+- Cross-file child Block Design navigation and parent return; direct source navigation and reveal.
+- Central per-source `.yepbd` metadata under `tmp/yepbd/`, preserving relative paths; direct opening, legacy migration and saved viewport.
+- Obstacle-checked orthogonal routing, shared branches, mask-aware visible connectivity and flow-oriented layout.
+- Minimal UI, collapsible inventory, grouped masks, multi-selection, focus, alignment, undo/redo and SVG export.
+- Bounded workspace source discovery and multiple instances per statement.
+- Default-branch release automation, regression tests and cross-file example.
+- Release candidate: full VS Code host and packaging verification remain pending.
+
+## 0.4.0
+
+- Simplify the chrome: remove the list toggle from the header and keep one compact bottom inventory only.
+- Differentiate block styling from connections for a cleaner, more professional diagram.
+- Keep inputs on the left and outputs on the right consistently across nodes and interface members.
+- Route connections through outer corridors so they do not cross module bodies in the default layout.
+- When an instance is masked, rebuild visible connectivity and hide now-orphaned visual ports on the remaining blocks.
+- Keep one per-source JSON sidecar for positions, routes, collapse state and masks.
+
 ## 0.3.0
 
 - One bottom inventory for all supported signals or actual instances, with interface groups and All / Unmasked / Masked only filters.

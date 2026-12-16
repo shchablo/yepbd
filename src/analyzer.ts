@@ -133,14 +133,14 @@ function bindings(ts: Token[], source: Source): Binding[] { if (!ts.length)
         throw Error('Invalid named binding');
     return { name: p[1].text, expression: g.inner, location };
 } return { expression: p, location }; }); }
-function parseInstance(ts: Token[], s: Source): Instance | undefined { if (!id(ts[0]))
-    return; let i = 1; let overrides: Binding[] = []; if (ts[i]?.text === '#') {
-    const g = group(ts, i + 1);
-    overrides = bindings(g.inner, s);
-    i = g.next;
-} const name = ts[i++]; if (!id(name) || ts[i]?.text !== '(')
-    return; const g = group(ts, i); if (g.next !== ts.length)
-    return; return { type: ts[0].text, name: name.text, overrides, bindings: bindings(g.inner, s), location: { uri: s.uri, start: ts[0].start, end: ts.at(-1)!.end } }; }
+function parseInstances(ts: Token[], s: Source): Instance[] | undefined {
+    if (!id(ts[0])) return;
+    let i=1,overrides:Binding[]=[];
+    if(ts[i]?.text==='#'){const g=group(ts,i+1);overrides=bindings(g.inner,s);i=g.next;}
+    const result:Instance[]=[];
+    while(i<ts.length){const name=ts[i++];if(!id(name)||ts[i]?.text!=='(')return;const g=group(ts,i);const start=result.length?name.start:ts[0].start;result.push({type:ts[0].text,name:name.text,overrides,bindings:bindings(g.inner,s),location:{uri:s.uri,start,end:ts[g.next-1].end}});i=g.next;if(i===ts.length)return result;if(ts[i++]?.text!==',')return;}
+    return;
+}
 function statementEnd(ts: Token[], start: number): number { for (let i = start; i < ts.length; i++) {
     if (['(', '[', '{'].includes(ts[i].text)) {
         i = group(ts, i).next - 1;
@@ -186,7 +186,16 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
         }
         const ts: Token[] = [];
         let macroUnsafe = false;
-        for (const t of l.tokens) {
+        for (let ti=0;ti<l.tokens.length;ti++) {
+            const t=l.tokens[ti];
+            if(t.kind==='macro'&&t.text==='`timescale'){
+                const end=source.text.slice(t.end).search(/[\r\n]/),lineEnd=end<0?source.text.length:t.end+end;
+                const rest=source.text.slice(t.end,lineEnd).replace(/\/\/.*$/,'').trim();
+                if(/^\d+\s*(?:s|ms|us|ns|ps|fs)\s*\/\s*\d+\s*(?:s|ms|us|ns|ps|fs)$/.test(rest)){
+                    while(ti+1<l.tokens.length&&l.tokens[ti+1].start<lineEnd)ti++;
+                    continue;
+                }
+            }
             if (t.kind === 'macro') {
                 const value = Object.hasOwn(macros, t.text.slice(1)) ? macros[t.text.slice(1)] : undefined;
                 if (!directives.has(t.text.slice(1)) && value !== undefined && /^\d+$/.test(value)) {
@@ -310,9 +319,9 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                         d.modports.set(part[1].text, new Map(members.map(p => [p.name, p.direction])));
                     }
                     else {
-                        const inst = parseInstance(part, source);
+                        const inst = parseInstances(part, source);
                         if (inst)
-                            d.instances.push(inst);
+                            d.instances.push(...inst);
                         else {
                             diag(diagnostics, loc(source, t), `Unsupported statement: ${txt(part).slice(0, 100)}`);
                             d.uncertain = true;
@@ -381,8 +390,8 @@ export function analyze(project: Project, uri: string, module: string): Design {
         number,
         number
     ] | undefined>();
-    let incomplete = !project.reliable || d.uncertain || (project.definitions.get(module)?.length ?? 0) > 1;
-    const unique = (name: string) => { const a = project.definitions.get(name); return a?.length === 1 ? a[0] : undefined; };
+    let incomplete = project.unreliableSources.has(uri) || d.uncertain || (project.definitions.get(module)?.length ?? 0) > 1;
+    const unique = (name: string) => { const a = project.definitions.get(name); return a?.length === 1 && !project.unreliableSources.has(a[0].source.uri) ? a[0] : undefined; };
     const addSignal = (name: string, decl: Decl, e: Map<string, number>) => { if (decls.has(name)) {
         diag(diagnostics, decl.location, `Duplicate signal ${name}`);
         incomplete = true;
@@ -511,7 +520,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
         }
         seen.add(inst.name);
         const def = unique(inst.type);
-        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name, type: inst.type, kind: 'instance', ports: [], location: inst.location, unresolved: !def, interfaceInstance: def?.kind === 'interface' };
+        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name, type: inst.type, kind: 'instance', ports: [], location: inst.location, unresolved: !def, interfaceInstance: def?.kind === 'interface', definition: def?.kind === 'module' && !project.unreliableSources.has(def.source.uri) && /\.sv$/i.test(def.source.uri) ? def.location : undefined };
         nodes.push(node);
         instanceNodes.set(inst.name, node);
     }
