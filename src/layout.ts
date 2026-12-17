@@ -1,50 +1,53 @@
-import { Design, Layout, Metadata, Point, Viewport } from './model.js';
-export const emptyLayout = (): Layout => ({ positions: Object.create(null), collapsed: Object.create(null), routes: Object.create(null), masks: Object.create(null) });
-export const emptyMetadata = (): Metadata => ({ version: 1, modules: Object.create(null) });
+import type { Design, Layout, Point, Viewport } from './model.js';
+export const GRID = 16;
+export const emptyLayout = (): Layout => ({ positions: Object.create(null), collapsed: Object.create(null), masks: Object.create(null) });
 export function record(x: unknown): x is Record<string, unknown> { return !!x && typeof x === 'object' && !Array.isArray(x); }
-export function point(x: unknown): x is Point { return record(x) && typeof x.x === 'number' && typeof x.y === 'number' && Number.isFinite(x.x) && Number.isFinite(x.y) && Math.abs(x.x) <= 1e7 && Math.abs(x.y) <= 1e7; }
-export function viewport(x: unknown): x is Viewport { return point(x) && record(x) && typeof x.zoom === 'number' && x.zoom >= 0.05 && x.zoom <= 8; }
-const exact = (x: Record<string, unknown>, keys: string[]) => Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
-const metadataPoint = (x: unknown): x is Point => point(x) && record(x) && exact(x, ['x', 'y']);
-export function parseMetadata(text: string): Metadata { const x: unknown = JSON.parse(text); if (!record(x) || x.version !== 1 || !record(x.modules) || !exact(x, ['version', 'modules']))
-    throw Error('Unsupported or invalid metadata version'); const out = emptyMetadata(); for (const [name, value] of Object.entries(x.modules)) {
-    if (!record(value) || !record(value.positions) || !record(value.collapsed) || !record(value.routes) || Object.keys(value).some(k => !['positions','collapsed','routes','masks','viewport'].includes(k)) || (value.masks !== undefined && !record(value.masks)) || (value.viewport !== undefined && (!viewport(value.viewport) || Object.keys(value.viewport).length !== 3)))
-        throw Error('Invalid layout');
-    const l = emptyLayout();
-    for (const [k, v] of Object.entries(value.positions)) {
-        if (!metadataPoint(v))
-            throw Error('Invalid position');
-        l.positions[k] = { x: v.x, y: v.y };
-    }
-    for (const [k, v] of Object.entries(value.collapsed)) {
-        if (typeof v !== 'boolean')
-            throw Error('Invalid collapse override');
-        l.collapsed[k] = v;
-    }
-    for (const [k, v] of Object.entries(value.routes)) {
-        if (!Array.isArray(v) || v.length > 100 || !v.every(metadataPoint))
-            throw Error('Invalid route');
-        l.routes[k] = v.map(p => ({ x: p.x, y: p.y }));
-    }
-    for (const [k, v] of Object.entries(value.masks ?? {})) {
-        if (typeof v !== 'boolean') throw Error('Invalid mask');
-        if (v && !k.startsWith('["instance",')) l.masks[k] = true;
-    }
-    if (viewport(value.viewport)) l.viewport = {...value.viewport};
-    out.modules[name] = l;
-} return out; }
-export function serializeMetadata(m: Metadata): string { const sorted = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)); const modules = Object.fromEntries(Object.entries(m.modules).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, l]) => [k, { positions: sorted(l.positions), collapsed: sorted(l.collapsed), routes: sorted(l.routes), masks: sorted(Object.fromEntries(Object.entries(l.masks).filter(([key])=>!key.startsWith('["instance",')))), ...(l.viewport ? {viewport:l.viewport} : {}) }])); return JSON.stringify({ version: 1, modules }, null, 2) + '\n'; }
-export const groupKey = (node: string, group: string) => JSON.stringify([node, group]);
+const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1e7;
+export function point(x: unknown): x is Point { return record(x) && finite(x.x) && finite(x.y) && Number.isInteger(x.x) && Number.isInteger(x.y) && Math.abs(x.x)<=100000 && Math.abs(x.y)<=100000; }
+export function viewport(x: unknown): x is Viewport { return record(x) && finite(x.x) && finite(x.y) && typeof x.zoom === 'number' && x.zoom >= .05 && x.zoom <= 8; }
 export const sectionKey = (node: string, section: string) => JSON.stringify([node, '@', section]);
-export const routeKey = (net: string, port: string) => JSON.stringify([net, port]);
-export function pruneLayout(l: Layout, d: Design): Layout { const out = emptyLayout(), nodes = new Set(d.nodes.map(n => n.id)), groups = new Set(d.nodes.flatMap(n => [sectionKey(n.id,'params'), sectionKey(n.id,'signals:left'), sectionKey(n.id,'signals:right'), ...n.ports.filter(p => p.group).map(p => groupKey(n.id, p.group!))])), routes = new Set(d.nets.flatMap(n => n.endpoints.map(e => routeKey(n.id, e.port)))); for (const [k, v] of Object.entries(l.positions))
-    if (nodes.has(k))
-        out.positions[k] = v; for (const [k, v] of Object.entries(l.collapsed))
-    if (groups.has(k))
-        out.collapsed[k] = v; for (const [k, v] of Object.entries(l.routes))
-    if (routes.has(k))
-        out.routes[k] = v;
-    if(l.viewport) out.viewport = {...l.viewport};
-    // Retain masks across transient source edits and unresolved definitions.
-    for (const [k, v] of Object.entries(l.masks)) if (v && !k.startsWith('["instance",')) out.masks[k] = true;
-    return out; }
+export const sectionKeys = (d: Design) => new Set(d.nodes.flatMap(n=>['params','signals:left','signals:right'].map(s=>sectionKey(n.id,s))));
+export const maskable = (k: string) => k.startsWith('["net",') || k.startsWith('["port",');
+export const collapseDefault = (k:string) => k.endsWith(',"@","params"]');
+export function setCollapsed(l: Layout,k:string,value:boolean) { if(value===collapseDefault(k)) delete l.collapsed[k]; else l.collapsed[k]=value; }
+export function cloneLayout(l:Layout):Layout {return cleanLayout(l);}
+// Memento is untrusted data. Only bounded visual fields enter the model.
+export function cleanLayout(raw: unknown, legacy=false): Layout {
+    const l=emptyLayout(); if(!record(raw))return l;
+    if(record(raw.positions))for(const [k,v] of Object.entries(raw.positions).slice(0,10000)){
+        if(k.length>4096||!record(v))continue;
+        const p=legacy&&finite(v.x)&&finite(v.y)?{x:Math.round(v.x/GRID),y:Math.round(v.y/GRID)}:v;
+        if(point(p))l.positions[k]={x:p.x,y:p.y};
+    }
+    if(record(raw.collapsed))for(const [k,v] of Object.entries(raw.collapsed).slice(0,10000))if(k.length<=4096&&typeof v==='boolean'&&/,("@"),"(?:params|signals:left|signals:right)"\]$/.test(k))setCollapsed(l,k,v);
+    if(record(raw.masks))for(const [k,v] of Object.entries(raw.masks).slice(0,20000))if(k.length<=4096&&v===true&&maskable(k))l.masks[k]=true;
+    if(viewport(raw.viewport))l.viewport={x:raw.viewport.x,y:raw.viewport.y,zoom:raw.viewport.zoom};
+    return l;
+}
+export function pruneLayout(l:Layout,d:Design):Layout {
+    const out=cloneLayout(l),ids=new Set(d.nodes.map(n=>n.id)),keys=sectionKeys(d);
+    for(const k of Object.keys(out.positions))if(!ids.has(k))delete out.positions[k];
+    for(const k of Object.keys(out.collapsed))if(!keys.has(k))delete out.collapsed[k];
+    return out;
+}
+export interface SourceState { version:2; modules:Record<string,Layout>; }
+export const emptySource = ():SourceState => ({version:2,modules:Object.create(null)});
+export function decodeSource(raw:unknown,legacy=false):SourceState {
+    const result=emptySource();if(!record(raw)||raw.version!==(legacy?1:2)||!record(raw.modules))return result;
+    for(const [name,value] of Object.entries(raw.modules).slice(0,200))if(name.length<=4096&&record(value)){const l=cleanLayout(value,legacy);if(Object.keys(l.positions).length||Object.keys(l.collapsed).length||Object.keys(l.masks).length||l.viewport)result.modules[name]=l;}
+    return result;
+}
+export function importLegacy(text:string):SourceState {const raw:unknown=JSON.parse(text);if(!record(raw)||raw.version!==1||!record(raw.modules))throw Error('Unsupported legacy layout');return decodeSource(raw,true);}
+// One in-memory source record shared by all panels; writes are serialized and coalesced.
+export class WorkspaceLayouts {
+    private sources=new Map<string,SourceState>();
+    private generation=0;private written=0;private running?:Promise<void>;
+    constructor(raw:unknown,private readonly write:(snapshot:unknown)=>PromiseLike<void>,private readonly error:(error:unknown)=>void){
+        if(record(raw)&&raw.version===2&&Array.isArray(raw.sources))for(const entry of raw.sources.slice(-200))if(Array.isArray(entry)&&typeof entry[0]==='string'&&entry[0].length<=8192)this.sources.set(entry[0],decodeSource(entry[1]));
+    }
+    has(key:string){return this.sources.has(key);}
+    get(key:string,initial=emptySource()):SourceState {const value=this.sources.get(key)??initial;this.sources.delete(key);this.sources.set(key,value);return value;}
+    persist(key?:string):Promise<void>{if(key&&this.sources.has(key)){const state=this.sources.get(key)!;this.sources.delete(key);this.sources.set(key,state);}this.generation++;if(!this.running)this.running=Promise.resolve().then(()=>this.flush());return this.running;}
+    private async flush(){try{while(this.written<this.generation){const target=this.generation;const sources:(readonly [string,SourceState])[]=[];let bytes=0;for(const [key,state] of [...this.sources].slice(-200).reverse()){const entry=[key,decodeSource(state)] as const;const size=JSON.stringify(entry).length;if(size>4000000)throw Error('A view exceeds the workspace preference storage limit');if(bytes+size>4000000)break;bytes+=size;sources.unshift(entry);}await this.write({version:2,sources});this.written=target;}}catch(e){this.error(e);}finally{this.running=undefined;}}
+    release(key:string){if(this.sources.size>200)this.sources.delete(key);}
+}

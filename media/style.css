@@ -9,7 +9,7 @@ button:disabled{opacity:.5;cursor:default}
 main{display:flex;flex:1;min-height:0;flex-direction:column}
 svg{width:100%;height:100%;flex:1 1 0;min-width:0;min-height:0;touch-action:none;user-select:none;overflow:hidden}
 footer{padding:5px 10px;border-top:1px solid var(--vscode-panel-border,#555);font-size:12px;opacity:.85}
-#dirty{color:var(--vscode-editorWarning-foreground,#ffbd45);margin-left:auto}
+
 header select{max-width:220px}
 .node{cursor:grab}.node text{fill:var(--vscode-foreground,#ddd);font-size:12px}.node .node-name{font-weight:600;font-size:15px}.node .node-type{opacity:.72}
 .node rect{fill:var(--vscode-sideBar-background,#252526);stroke:var(--vscode-panel-border,#666);stroke-width:1.25}
@@ -22,8 +22,8 @@ header select{max-width:220px}
 .port-label{cursor:context-menu}.section-label{cursor:pointer;font-weight:600;opacity:.9}.param-label{opacity:.82}
 .net{stroke:var(--vscode-editorLink-activeForeground,#75bfff);fill:none;stroke-width:1.7}
 .net.bus{stroke-width:2.6}.net.uncertain{stroke:var(--vscode-editorWarning-foreground,#e2b553);stroke-dasharray:5 4}
-.junction,.waypoint{fill:var(--vscode-editorLink-activeForeground,#75bfff)}
-.net-hit{fill:none;stroke:transparent;stroke-width:12;cursor:move}.waypoint{pointer-events:none}
+.junction{fill:var(--vscode-editorLink-activeForeground,#75bfff)}
+.net-hit{fill:none;stroke:transparent;stroke-width:12;cursor:pointer}
 #context{position:fixed;z-index:5;padding:3px;background:var(--vscode-menu-background,#333);border:1px solid var(--vscode-menu-border,#777);min-width:145px;max-width:min(360px,100vw);max-height:90vh;overflow:auto}
 #context button{display:block;width:100%;text-align:left;border:0;background:transparent;white-space:normal;overflow-wrap:anywhere}
 #context button:hover,#context button:focus-visible{background:var(--vscode-menu-selectionBackground,#555)}
@@ -39,6 +39,10 @@ header select{max-width:220px}
 .list-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--vscode-panel-border,#3f3f3f);padding:4px 10px;background:transparent;min-height:26px}
 .list-row .name{flex:1;overflow-wrap:anywhere;min-width:0}.list-row .detail{font-size:12px;opacity:.76;flex:0 1 45%;overflow-wrap:anywhere}.list-row.masked .name{opacity:.6;text-decoration:line-through}.mask-state{font-size:11px;min-width:52px;text-align:right}.empty-list{padding:10px;opacity:.7}
 /* Minimal editor chrome; ordinary counts and diagnostics do not occupy a footer. */
-header{padding:3px 8px;gap:6px;min-height:32px;flex-wrap:nowrap}header select{max-width:60%;padding:2px 6px}#module-name{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#dirty{font-size:11px;white-space:nowrap}.quiet{background:transparent;border:0;padding:4px 7px;border-radius:3px}#diagram:focus-visible{outline:1px solid var(--vscode-focusBorder,#63a5ff);outline-offset:-1px}
+header{padding:3px 8px;gap:6px;min-height:32px;flex-wrap:nowrap}header select{max-width:60%;padding:2px 6px}#module-name{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.quiet{background:transparent;border:0;padding:4px 7px;border-radius:3px}#diagram:focus-visible{outline:1px solid var(--vscode-focusBorder,#63a5ff);outline-offset:-1px}
 #splitter{height:5px;flex:0 0 5px;cursor:ns-resize;background:transparent;border-bottom:1px solid var(--vscode-panel-border,#555)}#splitter:hover,#splitter:focus-visible{background:var(--vscode-focusBorder,#63a5ff)}#list-panel{border-top:0;flex-basis:var(--list-height,clamp(125px,25vh,240px))}#list-panel.collapsed{flex:0 0 auto}#list-panel.collapsed #items{display:none}#list-toolbar{gap:4px;padding:4px 6px;flex-wrap:nowrap}#list-toolbar select,#filter{padding:3px 5px;min-width:0}#list-count{font-size:11px;white-space:nowrap}#toggle-list{padding:3px 7px}.list-group{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--vscode-panel-border,#555);font-size:12px}.list-row.selected{background:var(--vscode-list-activeSelectionBackground,#34465c);color:var(--vscode-list-activeSelectionForeground,#eee)}
-.node.instance rect{fill:var(--vscode-editorWidget-background,#292d34);stroke:var(--vscode-descriptionForeground,#8a8a8a)}.node.interface rect{stroke-dasharray:2 2}.node.unresolved rect{stroke-dasharray:5 4;stroke:var(--vscode-descriptionForeground,#8a8a8a)}.node.pl rect{fill:var(--vscode-editorWidget-background,#292d34);stroke:var(--vscode-descriptionForeground,#8a8a8a);stroke-dasharray:4 3}.node.selected rect{stroke:var(--vscode-focusBorder,#63a5ff);stroke-width:2}.net{stroke:var(--vscode-charts-blue,#75bfff);stroke-width:1.55}.net.uncertain{stroke:var(--vscode-descriptionForeground,#aaa);stroke-dasharray:4 3}.net-group.selected .net,.net-group.hover .net{stroke:var(--vscode-focusBorder,#63a5ff);stroke-width:3}.node.dimmed,.net-group.dimmed{opacity:.13}.node.linked rect{stroke:var(--vscode-focusBorder,#63a5ff)}.junction{fill:var(--vscode-charts-blue,#75bfff)}.net-group.uncertain .junction{fill:var(--vscode-descriptionForeground,#aaa)}.waypoint{fill:var(--vscode-focusBorder,#63a5ff)}.port-label{font-size:12px}.net-hit{stroke-width:10}.node .node-name{font-size:14px}.node .node-type{font-size:11px}
+.node.instance rect{fill:var(--vscode-editorWidget-background,#292d34);stroke:var(--vscode-descriptionForeground,#8a8a8a)}.node.interface rect{stroke-dasharray:2 2}.node.unresolved rect{stroke-dasharray:5 4;stroke:var(--vscode-descriptionForeground,#8a8a8a)}.node.pl rect{fill:var(--vscode-editorWidget-background,#292d34);stroke:var(--vscode-descriptionForeground,#8a8a8a);stroke-dasharray:4 3}.node.selected rect{stroke:var(--vscode-focusBorder,#63a5ff);stroke-width:2}.net{stroke:var(--vscode-charts-blue,#75bfff);stroke-width:1.55}.net.uncertain{stroke:var(--vscode-descriptionForeground,#aaa);stroke-dasharray:4 3}.net-group.selected .net,.net-group.hover .net{stroke:var(--vscode-focusBorder,#63a5ff);stroke-width:3}.node.dimmed,.net-group.dimmed{opacity:.13}.node.linked rect{stroke:var(--vscode-focusBorder,#63a5ff)}.junction{fill:var(--vscode-charts-blue,#75bfff)}.net-group.uncertain .junction{fill:var(--vscode-descriptionForeground,#aaa)}.port-label{font-size:12px}.net-hit{stroke-width:10}.node .node-name{font-size:14px}.node .node-type{font-size:11px}
+
+.grid-dot{fill:var(--vscode-descriptionForeground,#888);opacity:.28}#fit{margin-left:auto}
+
+.node text.port-selected{fill:var(--vscode-focusBorder,#63a5ff);font-weight:600}.port-line.port-selected{stroke:var(--vscode-focusBorder,#63a5ff);stroke-width:2}

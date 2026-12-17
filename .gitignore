@@ -4,7 +4,3 @@ dist/
 *.vsix.sha256
 .vscode-test/
 .DS_Store
-/tmp/yepbd/*
-!/tmp/yepbd/examples/
-/tmp/yepbd/examples/*
-!/tmp/yepbd/examples/design.yepbd

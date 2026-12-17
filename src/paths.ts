@@ -8,8 +8,3 @@ export function layoutPath(relativeSource:string): string | undefined {
     if(!segments || !/\.sv$/i.test(segments.at(-1)!))return;
     return 'tmp/yepbd/'+relativeSource.slice(0,-3)+'.yepbd';
 }
-export function sourcePath(relativeLayout:string):string | undefined {
-    if(!relativeLayout.startsWith('tmp/yepbd/')||!relativeLayout.endsWith('.yepbd'))return;
-    const relative=relativeLayout.slice('tmp/yepbd/'.length,-'.yepbd'.length)+'.sv';
-    return layoutPath(relative)===relativeLayout?relative:undefined;
-}

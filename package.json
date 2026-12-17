@@ -2,7 +2,7 @@
   "name": "yepbd",
   "displayName": "YepBD \u2014 SystemVerilog Block Design",
   "description": "Offline, source-driven structural SystemVerilog diagrams",
-  "version": "1.0.0-rc.2",
+  "version": "1.2.0",
   "publisher": "yepbd",
   "license": "MIT",
   "engines": {
@@ -20,7 +20,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Only selected source is analyzed; layout writing and configured sources require trust."
+      "description": "Only selected source is analyzed; configured sources, legacy import and SVG export require trust."
     },
     "virtualWorkspaces": {
       "supported": false
@@ -37,16 +37,6 @@
           }
         ],
         "priority": "option"
-      },
-      {
-        "viewType": "yepbd.layout",
-        "displayName": "YepBD Block Design",
-        "selector": [
-          {
-            "filenamePattern": "*.yepbd"
-          }
-        ],
-        "priority": "default"
       }
     ],
     "commands": [
@@ -55,12 +45,8 @@
         "title": "YepBD: Open Block Design"
       },
       {
-        "command": "yepbd.save",
-        "title": "YepBD: Save Layout"
-      },
-      {
         "command": "yepbd.reset",
-        "title": "YepBD: Reset Layout"
+        "title": "YepBD: Reset View State"
       },
       {
         "command": "yepbd.refresh",
@@ -96,15 +82,6 @@
         }
       ]
     },
-    "jsonValidation": [
-      {
-        "fileMatch": [
-          "*.yepbd",
-          "*.sv.yepbd.json"
-        ],
-        "url": "./schemas/layout.schema.json"
-      }
-    ],
     "configuration": {
       "title": "YepBD",
       "properties": {
@@ -153,30 +130,7 @@
           "description": "Additional exclusions for source glob searches."
         }
       }
-    },
-    "languages": [
-      {
-        "id": "yepbd-layout",
-        "aliases": [
-          "YepBD Layout"
-        ],
-        "extensions": [
-          ".yepbd"
-        ],
-        "icon": {
-          "light": "./media/layout.svg",
-          "dark": "./media/layout.svg"
-        }
-      }
-    ],
-    "keybindings": [
-      {
-        "command": "yepbd.save",
-        "key": "ctrl+s",
-        "mac": "cmd+s",
-        "when": "activeCustomEditorId == yepbd.blockDesign || activeCustomEditorId == yepbd.layout"
-      }
-    ]
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json",

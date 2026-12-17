@@ -1,6 +1,17 @@
 # Changelog
 
-## 1.0.0-rc.2
+## 1.2.0 — minimal grid architecture
+
+- Replace project metadata files with automatically persisted VS Code workspace preferences; serialize concurrent writes, debounce viewport updates, retain only manual overrides, validate stored data and bound retention.
+- Import old layouts read-only, converting pixel positions to integer grid cells; discard manual routes and legacy instance masks. Remove the `.yepbd` editor, schema, save commands, save prompts and tracked example metadata.
+- Use a single 16-pixel grid for blocks, ports, routing vertices and junctions. Reject colliding block moves; use deterministic connectivity-aware auto layout and bounded automatic routing trees with compatible-net sharing.
+- Remove wire dragging. Keep only the module navigation and Fit above the diagram; preserve the bottom Signals/Instances inventory, signal masks, section collapse, hierarchy navigation, visual history and SVG export.
+- Safely skip unsupported explicit structural scopes at known boundaries. Preserve declared instance arrays as objects without fabricating elaborated connectivity.
+- Add state, grid, routing, recovery and fan-out tests. Update the desktop integration test to check absence of generated project metadata. Default-branch CI publishes ordinary releases automatically after all checks pass.
+
+Local verification: 66 Node tests pass; strict core/webview compile and Chromium smoke test passed. Official desktop host type check and packaging require CI; no prerelease suffix is used.
+
+## 1.1.0
 
 - Remove instance masking, including legacy mask flags; retain signal masks.
 - Flatten interface members and remove redundant object links when resolved.

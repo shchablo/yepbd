@@ -43,24 +43,21 @@ exports.run = async function run() {
     restore.replace(uri, new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)), text);
     assert.equal(await vscode.workspace.applyEdit(restore),true);
     await doc.save();
-    // Save the visual document through the live webview, then reopen its .yepbd file.
-    let saved;
-    for (let i=0; i<80 && !saved; i++) {
-      await vscode.commands.executeCommand('yepbd.save');
-      await new Promise(resolve=>setTimeout(resolve,150));
-      try { saved=JSON.parse(await fs.readFile(layout,'utf8')); } catch {}
-    }
-    assert.equal(saved?.version,1,'Visual metadata saved at the project-relative path');
-    assert.equal(await fs.readFile(filename,'utf8'),text);
+    for(let i=0;i<80&&vscode.languages.getDiagnostics(uri).some(d=>d.source==='YepBD'&&d.message.includes('Unresolved or ambiguous module missing'));i++)await new Promise(resolve=>setTimeout(resolve,100));
+    await vscode.commands.executeCommand('yepbd.reset');
+    await vscode.commands.executeCommand('yepbd.fit');
+    await new Promise(resolve=>setTimeout(resolve,500));
     await vscode.window.tabGroups.close(tab);
-    const layoutUri=vscode.Uri.file(layout);
-    await vscode.commands.executeCommand('vscode.openWith',layoutUri,'yepbd.layout');
-    let layoutTab;
-    for(let i=0;i<50&&!layoutTab;i++){
-      layoutTab=vscode.window.tabGroups.all.flatMap(g=>g.tabs).find(t=>t.input instanceof vscode.TabInputCustom&&t.input.viewType==='yepbd.layout'&&t.input.uri.toString()===layoutUri.toString());
-      if(!layoutTab)await new Promise(resolve=>setTimeout(resolve,100));
+    assert.equal(await fs.readFile(filename,'utf8'),text);
+    assert.deepEqual(await fs.readdir(dir),['design.sv']);
+    // Reopen the same source, not a generated layout file.
+    await vscode.commands.executeCommand('yepbd.open',uri);
+    let reopened;
+    for(let i=0;i<50&&!reopened;i++){
+      reopened=vscode.window.tabGroups.all.flatMap(g=>g.tabs).find(t=>t.input instanceof vscode.TabInputCustom&&t.input.viewType==='yepbd.blockDesign'&&t.input.uri.toString()===uri.toString());
+      if(!reopened)await new Promise(resolve=>setTimeout(resolve,100));
     }
-    assert.ok(layoutTab,'A .yepbd file opens directly as Block Design');
-    await vscode.window.tabGroups.close(layoutTab);
+    assert.ok(reopened);await vscode.window.tabGroups.close(reopened);
+    assert.deepEqual(await fs.readdir(dir),['design.sv']);
   } finally { await fs.rm(dir,{recursive:true,force:true}); }
 };

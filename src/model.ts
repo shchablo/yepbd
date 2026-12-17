@@ -90,13 +90,8 @@ export interface Point {
 export interface Layout {
     positions: Record<string, Point>;
     collapsed: Record<string, boolean>;
-    routes: Record<string, Point[]>;
     masks: Record<string, boolean>;
     viewport?: Viewport;
-}
-export interface Metadata {
-    version: 1;
-    modules: Record<string, Layout>;
 }
 export interface Viewport {
     x: number;
@@ -109,7 +104,6 @@ export type ToView = {
     design: Design;
     modules: string[];
     layout: Layout;
-    dirty: boolean;
     stale: boolean;
     viewport?: Viewport;
     canBack?: boolean;
@@ -118,16 +112,15 @@ export type ToView = {
     revision: number;
     module: string;
     layout: Layout;
-    dirty: boolean;
     reset?: boolean;
 } | {
-    type: 'dirty'; dirty:boolean;
+    type: 'viewport'; viewport:Viewport; revision:number; module:string;
 } | {
     type: 'reveal';
     node?: string;
     signal?: string;
 } | {
-    type: 'fit' | 'requestSave';
+    type: 'fit';
 } | {
     type: 'status';
     message: string;
@@ -138,25 +131,10 @@ export type ToHost = {
     type: 'select';
     module: string;
 } | {
-    type: 'move';
-    revision: number;
-    node: string;
-    point: Point;
-} | {
     type: 'collapse';
     revision: number;
     key: string;
     collapsed: boolean;
-} | {
-    type: 'route';
-    revision: number;
-    key: string;
-    points: Point[];
-} | {
-    type: 'mask';
-    revision: number;
-    key: string;
-    masked: boolean;
 } | {
     type: 'navigate';
     revision: number;
@@ -169,18 +147,15 @@ export type ToHost = {
     module:string;
     viewport: Viewport;
 } | {
-    type: 'save';
-    revision?: number; module?: string; positions?: Record<string,Point>; viewport?:Viewport;
-} | {
-    type: 'reset';
+    type: 'reset'; revision:number;
 } | {
     type: 'refresh';
 } | {
     type: 'openChild'; revision: number; node: string;
 } | {
-    type: 'back' | 'undo' | 'redo';
+    type: 'back' | 'undo' | 'redo'; revision:number;
 } | {
-    type: 'positions'; revision: number; positions: Record<string, Point>; clearRoutes?: boolean;
+    type: 'positions'; revision: number; positions: Record<string, Point>; clear?: boolean;
 } | {
     type: 'masks'; revision: number; keys: string[]; masked: boolean;
 } | {

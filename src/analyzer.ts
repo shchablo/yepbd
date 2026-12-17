@@ -19,6 +19,7 @@ interface Instance {
     type: string;
     bindings: Binding[];
     overrides: Binding[];
+    dimensions?: Token[][];
     location: Location;
 }
 interface Definition {
@@ -138,7 +139,7 @@ function parseInstances(ts: Token[], s: Source): Instance[] | undefined {
     let i=1,overrides:Binding[]=[];
     if(ts[i]?.text==='#'){const g=group(ts,i+1);overrides=bindings(g.inner,s);i=g.next;}
     const result:Instance[]=[];
-    while(i<ts.length){const name=ts[i++];if(!id(name)||ts[i]?.text!=='(')return;const g=group(ts,i);const start=result.length?name.start:ts[0].start;result.push({type:ts[0].text,name:name.text,overrides,bindings:bindings(g.inner,s),location:{uri:s.uri,start,end:ts[g.next-1].end}});i=g.next;if(i===ts.length)return result;if(ts[i++]?.text!==',')return;}
+    while(i<ts.length){const name=ts[i++];if(!id(name))return;const dimensions:Token[][]=[];while(ts[i]?.text==='['){const g=group(ts,i);dimensions.push(g.inner);i=g.next;}if(ts[i]?.text!=='(')return;const g=group(ts,i);const start=result.length?name.start:ts[0].start;result.push({type:ts[0].text,name:name.text,overrides,dimensions:dimensions.length?dimensions:undefined,bindings:bindings(g.inner,s),location:{uri:s.uri,start,end:ts[g.next-1].end}});i=g.next;if(i===ts.length)return result;if(ts[i++]?.text!==',')return;}
     return;
 }
 function statementEnd(ts: Token[], start: number): number { for (let i = start; i < ts.length; i++) {
@@ -264,7 +265,19 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                         j++;
                         continue;
                     }
-                    if (['generate', 'for', 'if', 'case', 'genvar', 'function', 'task', 'typedef', 'class', 'package'].includes(t.text)) {
+                    const explicitBlocks: Record<string,string> = {generate:'endgenerate',function:'endfunction',task:'endtask',class:'endclass'};
+                    if (Object.hasOwn(explicitBlocks,t.text)) {
+                        // Known scope boundary: skip unsupported contents, never treat nested statements as module instances.
+                        let depth=1,k=j+1;for(;k<body.length&&depth;k++){if(body[k].text===t.text)depth++;else if(body[k].text===explicitBlocks[t.text])depth--;}
+                        if(depth)throw Error(`Missing ${explicitBlocks[t.text]}`);
+                        diag(diagnostics,loc(source,t),`Unsupported structural construct ${t.text}; block skipped`);d.uncertain=true;j=k;
+                        if(body[j]?.text===':'&&id(body[j+1]))j+=2;
+                        continue;
+                    }
+                    if (['typedef','genvar'].includes(t.text)) {
+                        diag(diagnostics,loc(source,t),`Unsupported structural declaration ${t.text}; declaration skipped`);d.uncertain=true;j=statementEnd(body,j)+1;continue;
+                    }
+                    if (['for','if','case','package'].includes(t.text)) {
                         diag(diagnostics, loc(source, t), `Unsupported structural construct ${t.text}; remainder of definition not analyzed`);
                         d.uncertain = true;
                         break;
@@ -444,7 +457,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
     }
     for (const inst of d.instances) {
         const def = unique(inst.type);
-        if (def?.kind === 'interface') {
+        if (def?.kind === 'interface' && !inst.dimensions?.length) {
             const ie = envFor(def, inst.overrides, env);
             if (def.uncertain || invalidOverrides(def, inst.overrides, env)) {
                 diag(diagnostics, inst.location, `Uncertain interface definition or parameters ${inst.type}`);
@@ -542,10 +555,10 @@ export function analyze(project: Project, uri: string, module: string): Design {
         seen.add(inst.name);
         const def = unique(inst.type);
         const ie = def ? envFor(def, inst.overrides, env) : undefined;
-        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name, type: inst.type, kind: 'instance', parameters: nodeParameters(def, ie, inst.overrides), ports: [], location: inst.location, unresolved: !def, interfaceInstance: def?.kind === 'interface', definition: def?.kind === 'module' && !project.unreliableSources.has(def.source.uri) && /\.sv$/i.test(def.source.uri) ? def.location : undefined };
+        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name+(inst.dimensions?.map(t=>`[${txt(t).replace(/\s+/g,'')}]`).join('')??''), type: inst.type, kind: 'instance', parameters: nodeParameters(def, ie, inst.overrides), ports: [], location: inst.location, unresolved: !def, interfaceInstance: def?.kind === 'interface', definition: def?.kind === 'module' && !project.unreliableSources.has(def.source.uri) && /\.sv$/i.test(def.source.uri) ? def.location : undefined };
         nodes.push(node);
         instanceNodes.set(inst.name, node);
-        if (def?.kind==='interface' && ie) {
+        if (def?.kind==='interface' && ie && !inst.dimensions?.length) {
             for(const member of [...def.ports,...def.signals]) {
                 if(member.interfaceType) continue; // Nested interface objects are not scalar members.
                 const name=`${inst.name}.${member.name}`, net=nets.get(name);
@@ -592,9 +605,9 @@ export function analyze(project: Project, uri: string, module: string): Design {
         processed.add(inst.name);
         const node = instanceNodes.get(inst.name)!;
         const def = unique(inst.type);
-        if (def?.kind === 'interface') continue;
-        if (!def) {
-            diag(diagnostics, inst.location, `Unresolved or ambiguous module ${inst.type}`);
+        if (def?.kind === 'interface' && !inst.dimensions?.length) continue;
+        if (!def || inst.dimensions?.length) {
+            diag(diagnostics, inst.location, inst.dimensions?.length ? 'Instance array shown as a declared object; element elaboration is unsupported' : `Unresolved or ambiguous module ${inst.type}`);
             node.parameters = nodeParameters(undefined, undefined, inst.overrides);
             for (const [i, b] of inst.bindings.entries()) {
                 if (!b.wildcard) {
@@ -641,7 +654,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
             const pd = { ...p, location: b?.location ?? inst.location };
             if (p.interfaceType) {
                 const r = reference(exp);
-                const interfaceInstance = r ? d.instances.find(i => i.name === r.name && unique(i.type)?.kind === 'interface') : undefined;
+                const interfaceInstance = r ? d.instances.find(i => i.name === r.name && !i.dimensions?.length && unique(i.type)?.kind === 'interface') : undefined;
                 const interfaceDecl = r ? d.ports.find(q => q.name === r.name && q.interfaceType) : undefined;
                 const boundType = interfaceInstance?.type ?? interfaceDecl?.interfaceType;
                 const boundDef=interfaceInstance?unique(interfaceInstance.type):undefined;

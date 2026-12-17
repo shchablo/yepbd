@@ -2,8 +2,8 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {analyze,parseProject}=require('../dist/host/analyzer');
-const {signalEntries,instanceEntries,hiddenPorts,maskKey,isMasked,nodeVisible,portSide,visiblePairs}=require('../dist/host/display');
-const {emptyLayout,emptyMetadata,parseMetadata,serializeMetadata,pruneLayout,sectionKey}=require('../dist/host/layout');
+const {signalEntries,instanceEntries,hiddenPorts,maskKey,isMasked,portSide,visiblePairs}=require('../dist/host/display');
+const {emptyLayout,decodeSource,importLegacy,pruneLayout,sectionKey}=require('../dist/host/layout');
 const uri='file:///test.sv';
 const run=(text,mod='top')=>analyze(parseProject([{uri,text}]),uri,mod);
 const example=()=>run(fs.readFileSync('examples/design.sv','utf8'));
@@ -45,16 +45,6 @@ test('a shared port remains visible if one of its connections is unmasked',()=>{
  assert.deepEqual([...hiddenPorts(entries,l)],['q']);l.masks.b=true;
  assert.deepEqual([...hiddenPorts(entries,l)].sort(),['p','q']);
 });
-test('single sidecar migrates old layouts and round-trips masks without losing geometry',()=>{
- const raw=JSON.parse(fs.readFileSync('tmp/yepbd/examples/design.yepbd','utf8'));delete raw.modules.top.masks;
- const old=parseMetadata(JSON.stringify(raw));
- const l=old.modules.top;assert.equal(Object.keys(l.masks).length,0);
- const e=signalEntries(example())[0];l.masks[e.key]=true;
- const restored=parseMetadata(serializeMetadata(old));assert.equal(restored.modules.top.masks[e.key],true);
- assert.deepEqual(restored.modules.top.positions,l.positions);
- assert.equal(pruneLayout(l,example()).masks[e.key],true);
- assert.throws(()=>parseMetadata('{"version":1,"modules":{"x":{"positions":{},"collapsed":{},"routes":{},"masks":{"a":3}}}}'));
-});
 test('instance navigation targets the actual declaration, including parameter overrides and updated source offsets',()=>{
  const text='module c #(parameter W=1)(); endmodule\nmodule top;\n  c #(.W(2))\n    actual ();\nendmodule';
  for (const prefix of ['', '// inserted comment\n\n']) {
@@ -83,9 +73,9 @@ test('parameters include effective overrides, defaults and localparams; unsuppor
 });
 test('old instance masks are ignored and removed on migration, while section state persists',()=>{
  const d=example(),l=emptyLayout(),n=d.nodes.find(x=>x.kind==='instance'),key=maskKey('instance',n.id);l.masks[key]=true;l.collapsed[sectionKey(n.id,'params')]=false;l.collapsed[sectionKey(n.id,'signals:left')]=true;
- assert.equal(nodeVisible(n,l),true);assert.equal(isMasked(l,key),false);
- const m=parseMetadata(JSON.stringify({version:1,modules:{top:l}}));assert.equal(m.modules.top.masks[key],undefined);
- const restored=parseMetadata(serializeMetadata({version:1,modules:{top:l}}));assert.equal(restored.modules.top.masks[key],undefined);assert.equal(pruneLayout(l,d).masks[key],undefined);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'params')],false);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'signals:left')],true);
+ assert.equal(isMasked(l,key),false);
+ const m=importLegacy(JSON.stringify({version:1,modules:{top:l}}));assert.equal(m.modules.top.masks[key],undefined);
+ const restored=decodeSource({version:2,modules:{top:l}});assert.equal(restored.modules.top.masks[key],undefined);assert.equal(pruneLayout(l,d).masks[key],undefined);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'params')],false);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'signals:left')],true);
 });
 test('actual interface parameter values determine flattened member widths',()=>{
  const d=run('interface bus #(parameter W=4); logic [W-1:0] data; modport rx(input data); endinterface module c(bus.rx p); endmodule module top; bus #(.W(8)) b(); c u(.p(b)); endmodule');
