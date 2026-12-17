@@ -1,5 +1,5 @@
 import type { Design, Layout, Point, Node } from './model.js';
-import { drives, isMasked, maskKey, visiblePairs } from './display.js';
+import { drives, isMasked, maskKey, portSide, visiblePairs } from './display.js';
 export interface Rect { x:number; y:number; w:number; h:number; }
 export interface Anchor extends Point { side:-1|1; }
 export interface Segment { a:Point; b:Point; }
@@ -24,9 +24,14 @@ export function freePosition(requested:Point,size:{w:number;h:number},occupied:R
 }
 /** Deterministic flow layers; feedback edges are ignored only for placement. */
 export function automaticPositions(design:Design,nodes:Node[],layout:Layout,sizes:Map<string,{w:number;h:number}>):Map<string,Point>{
-    const ids=new Set(nodes.map(n=>n.id)),byId=new Map(nodes.map(n=>[n.id,n])),next=new Map<string,Set<string>>(),incoming=new Map(nodes.map(n=>[n.id,0])),rank=new Map(nodes.map(n=>[n.id,0]));
-    for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;for(const [a,b] of visiblePairs(net,ids)){
-        if(a.node===b.node||byId.get(b.node)?.kind==='top'||!drives(a)&&net.kind!=='reference')continue;
+    const ids=new Set(nodes.map(n=>n.id)),byId=new Map(nodes.map(n=>[n.id,n])),ports=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const))),next=new Map<string,Set<string>>(),incoming=new Map(nodes.map(n=>[n.id,0])),rank=new Map(nodes.map(n=>[n.id,0]));
+    for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;for(const pair of visiblePairs(net,ids)){
+        let [a,b]=pair;
+        // Source-reference ordering is not semantic direction. Follow visual sides for placement only.
+        const ap=ports.get(a.port),bp=ports.get(b.port),visual=net.kind==='reference'||!drives(a)&&!drives(b);
+        if(visual&&ap&&bp&&portSide(ap)==='left'&&portSide(bp)==='right')[a,b]=[b,a];
+        const visualFlow=visual&&ap&&bp&&portSide(ap)!==portSide(bp);
+        if(a.node===b.node||byId.get(b.node)?.kind==='top'||!drives(a)&&!visualFlow)continue;
         const targets=next.get(a.node)??new Set<string>();if(!targets.has(b.node)){targets.add(b.node);incoming.set(b.node,(incoming.get(b.node)??0)+1);}next.set(a.node,targets);
     }}
     const remaining=new Set(ids),queue=nodes.filter(n=>!incoming.get(n.id)).map(n=>n.id);let cursor=0;

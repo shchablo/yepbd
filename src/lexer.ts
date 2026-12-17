@@ -124,16 +124,16 @@ export function group(tokens: Token[], start: number): {
 export function integer(tokens: Token[], env: Map<string, number>): number | undefined {
     if (tokens.length > 512) return undefined;
     let i = 0;
-    const precedence: Record<string, number> = { '|': 1, '^': 2, '&': 3, '<<': 4, '>>': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6 };
+    const precedence: Record<string, number> = { '||':1, '&&':2, '|':3, '^':4, '&':5, '==':6, '!=':6, '===':6, '!==':6, '<':7, '<=':7, '>':7, '>=':7, '<<':8, '>>':8, '+':9, '-':9, '*':10, '/':10, '%':10 };
     function atom(): number { const t = tokens[i++]; if (!t)
         throw Error(); if (t.text === '(') {
         const n = expr(0);
         if (tokens[i++]?.text !== ')')
             throw Error();
         return n;
-    } if (t.text === '-' || t.text === '+')
+    } if(t.text==='$clog2'){if(tokens[i++]?.text!=='(')throw Error();const n=expr(0);if(tokens[i++]?.text!==')'||n<0||!Number.isSafeInteger(n))throw Error();return n<=1?0:BigInt(n-1).toString(2).length;} if (t.text === '!') return Number(!atom()); if (t.text === '-' || t.text === '+')
         return (t.text === '-' ? -1 : 1) * atom(); if (env.has(t.text))
-        return env.get(t.text)!; const raw = t.text.replace(/_/g, ''); if (/^\d+$/.test(raw)) {
+        return env.get(t.text)!; const raw = t.text.replace(/_/g, ''); if (/^-?\d+$/.test(raw)) {
         const n = Number(raw);
         if (!Number.isSafeInteger(n)) throw Error();
         return n;
@@ -153,6 +153,14 @@ export function integer(tokens: Token[], env: Map<string, number>): number | und
         i++;
         const b = expr(p + 1);
         switch (op) {
+            case '||': a=Number(!!a||!!b); break;
+            case '&&': a=Number(!!a&&!!b); break;
+            case '==': case '===': a=Number(a===b); break;
+            case '!=': case '!==': a=Number(a!==b); break;
+            case '<': a=Number(a<b); break;
+            case '<=': a=Number(a<=b); break;
+            case '>': a=Number(a>b); break;
+            case '>=': a=Number(a>=b); break;
             case '+':
                 a += b;
                 break;
@@ -183,7 +191,7 @@ export function integer(tokens: Token[], env: Map<string, number>): number | und
         }
         if (!Number.isSafeInteger(a))
             throw Error();
-    } return a; }
+    } if(min===0&&tokens[i]?.text==='?'){i++;const yes=expr(0);if(tokens[i++]?.text!==':')throw Error();const no=expr(0);a=a?yes:no;} return a; }
     try {
         const n = expr(0);
         return i === tokens.length && Number.isSafeInteger(n) ? n : undefined;

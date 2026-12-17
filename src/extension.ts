@@ -5,7 +5,7 @@ import type { SourceState } from './layout';
 import { Design, Layout, ToView } from './model';
 import { layoutPath } from './paths';
 import * as path from 'node:path';
-import { signalEntries } from './display';
+import { revealTarget, signalEntries, verificationDiagnostics } from './display';
 import { resolve } from './resolver';
 const TYPE = 'yepbd.blockDesign';
 interface Destination { uri: vscode.Uri; module: string; }
@@ -27,13 +27,13 @@ interface Session {
     loading: Promise<void>;
     parents: Destination[];
     history: Map<string,{undo:Layout[];redo:Layout[]}>;
-    pendingReveal?: number;
+    pendingReveal?: {offset:number;version:number;module:string};
 }
 class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
     private readonly store: WorkspaceLayouts;
     private sessions = new Map<string, Session>();
     private active: Session | undefined;
-    private pending = new Map<string,{module:string;parents:Destination[];reveal?:number}>();
+    private pending = new Map<string,{module:string;parents:Destination[]}>();
     private readonly disposables: vscode.Disposable[] = [];
     private readonly problems = vscode.languages.createDiagnosticCollection('YepBD');
     constructor(private readonly context: vscode.ExtensionContext) {
@@ -78,7 +78,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         }
         const state = s;
         state.document = document;
-        if(requested){state.module=requested.module;state.parents=requested.parents;state.pendingReveal=requested.reveal;}
+        if(requested){state.module=requested.module;state.parents=requested.parents;state.pendingReveal=undefined;}
         state.panels.add(panel);
         this.active = state;
         panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media'), vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'web')] };
@@ -142,6 +142,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         }
         const design = analyze(p, s.document.uri.toString(), chosen);
         if (context.diagnostics.some(d=>d.severity !== 'info')) {
+            design.incomplete=true;
             for (const n of design.nets)
                 n.uncertain = true;
             for (const issue of design.issues)
@@ -158,7 +159,8 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         if (design.reliable && !design.nets.some(n => n.uncertain && n.kind !== 'reference') && !design.diagnostics.some(d => d.severity !== 'info'))
             s.metadata.modules[chosen] = pruneLayout(this.layout(s), design);
         this.send(s);
-        if(s.pendingReveal!==undefined){const offset=s.pendingReveal;s.pendingReveal=undefined;const node=design.nodes.find(n=>n.kind==='instance'&&n.location.start<=offset&&offset<=n.location.end);const signal=signalEntries(design).find(i=>i.location?.uri===s.document.uri.toString()&&i.location.start<=offset&&offset<=i.location.end);if(node)this.post(s,{type:'reveal',node:node.id});else if(signal)this.post(s,{type:'reveal',signal:signal.key});}
+        const reveal=s.pendingReveal;s.pendingReveal=undefined;
+        if(reveal&&reveal.version===s.document.version&&reveal.module===chosen){const target=revealTarget(design,s.document.uri.toString(),reveal.offset);if(target)this.post(s,{type:'reveal',...target});}
         this.publishProblems();
     }
     catch (e) {
@@ -170,7 +172,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
     } }
     private publishProblems() { this.problems.clear(); const grouped = new Map<string, vscode.Diagnostic[]>(); const seen = new Set<string>(); for (const s of this.sessions.values())
         if (s.panels.size)
-            for (const d of s.design?.diagnostics ?? []) {
+            for (const d of s.design ? [...s.design.diagnostics,...(!s.stale?verificationDiagnostics(s.design):[])] : []) {
                 const k = JSON.stringify(d);
                 if (seen.has(k))
                     continue;
@@ -193,13 +195,29 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
     private changed(s:Session,before:Layout,reset=false){const h=this.history(s);h.undo.push(before);if(h.undo.length>40)h.undo.shift();h.redo=[];void this.store.persist(s.document.uri.toString());this.sendLayout(s,reset);}
     private sendLayout(s:Session,reset=false){this.post(s,{type:'layout',revision:s.revision,module:s.module,layout:this.layout(s),reset});}
     private undo(s:Session,redo:boolean){if(!s.design||s.stale)return;const h=this.history(s),from=redo?h.redo:h.undo,to=redo?h.undo:h.redo;const next=from.pop();if(!next)return;const current=this.layout(s);to.push(cloneLayout(current));const restored=pruneLayout(next,s.design);if(current.viewport)restored.viewport=current.viewport;else delete restored.viewport;s.metadata.modules[s.module]=restored;void this.store.persist(s.document.uri.toString());this.sendLayout(s);}
-    async openDestination(dest:Destination,parents:Destination[]=[],reveal?:number,column=vscode.ViewColumn.Active){
+    async openDestination(dest:Destination,parents:Destination[]=[],column=vscode.ViewColumn.Active){
         const key=dest.uri.toString(),existing=this.sessions.get(key);
-        if(existing?.panels.size){existing.module=dest.module;existing.parents=parents;existing.pendingReveal=reveal;[...existing.panels][0].reveal(undefined,false);this.schedule(existing,0);return;}
-        this.pending.set(key,{module:dest.module,parents,reveal});
+        if(existing?.panels.size){existing.module=dest.module;existing.parents=parents;existing.pendingReveal=undefined;[...existing.panels][0].reveal(undefined,false);this.schedule(existing,0);return;}
+        this.pending.set(key,{module:dest.module,parents});
         try{await vscode.commands.executeCommand('vscode.openWith',dest.uri,TYPE,column,{preview:false});}catch(e){this.pending.delete(key);throw e;}
     }
-    async revealSource(editor:vscode.TextEditor){const uri=editor.document.uri,offset=editor.document.offsetAt(editor.selection.active);const context=await resolve(editor.document),p=parseProject(context.sources,context.macros);const modules=modulesIn(p,uri.toString());const mod=modules.find(name=>{const d=analyze(p,uri.toString(),name);return d.nodes.some(n=>n.kind==='instance'&&n.location.start<=offset&&offset<=n.location.end)||signalEntries(d).some(i=>i.location?.uri===uri.toString()&&i.location.start<=offset&&offset<=i.location.end);});await this.openDestination({uri,module:mod??''},[],offset,vscode.ViewColumn.Beside);}
+    async revealSource(editor:vscode.TextEditor){
+        const document=editor.document,uri=document.uri.toString(),s=this.sessions.get(uri);
+        // Reveal is deliberately separate from Open Block Design. Never create an editor here.
+        if(!s?.panels.size){void vscode.window.showInformationMessage('YepBD: open Block Design first.');return;}
+        const offset=document.offsetAt(editor.selection.active),version=document.version;
+        const showExisting=()=>{if(![...s.panels].some(p=>p.visible))[...s.panels][0]?.reveal(undefined,true);};
+        const target=s.design&&!s.stale&&s.sources.get(uri)===document.getText()?revealTarget(s.design,uri,offset):undefined;
+        if(target){s.pendingReveal=undefined;showExisting();this.post(s,{type:'reveal',...target});return;}
+        // The file may contain several modules or be awaiting a source refresh. Select the
+        // matching module in the same editor, without changing its hierarchy/back stack.
+        const revision=s.revision,context=await resolve(document),p=parseProject(context.sources,context.macros);
+        if(this.sessions.get(uri)!==s||!s.panels.size||s.revision!==revision||document.version!==version)return;
+        if(p.unreliableSources.has(uri))return;
+        const module=modulesIn(p,uri).find(name=>revealTarget(analyze(p,uri,name),uri,offset));
+        if(!module){void vscode.window.showInformationMessage('YepBD: no diagram object at the cursor.');return;}
+        s.module=module;s.pendingReveal={offset,version,module};showExisting();this.schedule(s,0);
+    }
     private async receive(s: Session, m: unknown, origin: vscode.WebviewPanel) {
         if (!record(m) || typeof m.type !== 'string')
             return;
@@ -218,6 +236,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
                 return;
             case 'select':
                 if (typeof m.module === 'string' && s.modules.includes(m.module)) {
+                    s.pendingReveal=undefined;
                     s.module = m.module;
                     this.schedule(s, 0);
                 }
@@ -262,7 +281,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         }
         else if (m.type === 'navigate') {
             const node = typeof m.node === 'string' ? s.design.nodes.find(n => n.id === m.node && n.kind === 'instance') : undefined;
-            const location = typeof m.node === 'string' ? (m.definition === true ? node?.definition : node?.location) : typeof m.signal === 'string' ? signalEntries(s.design).find(e => e.key === m.signal)?.location : undefined;
+            const location = typeof m.port === 'string' ? s.design.nodes.flatMap(n=>n.ports).find(p=>p.id===m.port)?.location : typeof m.node === 'string' ? (m.definition === true ? node?.definition : node?.location) : typeof m.signal === 'string' ? signalEntries(s.design).find(e => e.key === m.signal)?.location : undefined;
             if (!location)
                 return;
             const revision = s.revision;

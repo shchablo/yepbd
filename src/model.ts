@@ -27,6 +27,7 @@ export interface Port {
     referenceOnly?: boolean;
     /** Presentation hint only; never an electrical direction. */
     displaySide?: 'left' | 'right';
+    displayReason?: string;
 }
 export interface Parameter {
     name: string;
@@ -82,6 +83,8 @@ export interface Design {
     diagnostics: Diagnostic[];
     issues: Issue[];
     reliable: boolean;
+    /** Some supported information may be absent or uncertain; not a complete elaboration. */
+    incomplete?: boolean;
 }
 export interface Point {
     x: number;
@@ -118,6 +121,7 @@ export type ToView = {
 } | {
     type: 'reveal';
     node?: string;
+    nodes?: string[];
     signal?: string;
 } | {
     type: 'fit';
@@ -139,6 +143,7 @@ export type ToHost = {
     type: 'navigate';
     revision: number;
     definition?: boolean;
+    port?: string;
     node?: string;
     signal?: string;
 } | {

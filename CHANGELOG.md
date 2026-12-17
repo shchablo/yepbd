@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.4.0 — structural coverage and verification
+
+- Retain explicit bindings to declared wires even when the child definition, port direction or width is unresolved; display these connections as uncertain, never as inferred electrical drivers. Keep invalid/extra binding names and original expressions available for inspection.
+- Draw physically shared declared wires even without a known driver; linear same-range fan-out projection avoids quadratic work for ordinary networks. Preserve range separation and obstacle-aware grid routing.
+- Recover known procedural loop, case, timing, fork and assertion boundaries; continue analyzing real subsequent instances. Preserve supported procedural statements inside static generate blocks.
+- Support ordinary RTL attributes, simple non-ANSI port declarations, local numeric macros and explicitly resolvable preprocessor branches, `$clog2`, integer ternaries, and whole-signal input concatenation/ternary PL boundaries. Unknown preprocessor conditions are not guessed.
+- Add conservative Problems warnings for undriven consumed nets, open inputs, partial driver coverage and potentially overlapping known drivers; show a compact partial-analysis notice instead of implying a complete elaboration.
+- Port context menu: Highlight Signal and Go to Binding/Port Source. Reveal selects all generated instances sharing the declaration, without opening a new diagram or changing its viewport.
+- 96 core regression tests and compiled SVG Chromium smoke checks; no project metadata, runtime dependencies or extra toolbar controls.
+
+
+## 1.3.0
+
+- Infer a stable visual side for unknown ports using actual neighbouring directions, naming conventions and object/instance context. Keep electrical direction and roles unchanged; explain the placement in the tooltip.
+- Elaborate supported static explicit/implicit generate-for, if/else and case constructs, including nested scopes, genvar-dependent overrides, local signals and indexed part selections. Preserve original source locations and stable hierarchical names.
+- Resolve supported static hierarchical references to generated objects. Bound expansion and skip unresolved branches without inventing instances.
+- Add a public generate example and regression tests; preserve workspace state, grid routing and existing navigation behavior.
+
+## 1.2.1 — object bindings and keyboard navigation
+
+- Preserve explicit whole-object bindings when definitions cannot be resolved, including `.sig_vif(sig_vif)`. Show a dashed source-reference link, not an invented electrical direction; resolved interfaces still expand into member signals.
+- Move selected blocks by one grid cell with the arrow keys. Multi-selection, collision clearance, automatic routing, persistence and Undo/Redo use existing visual edits.
+- Reveal in Block Design highlights an object in an existing diagram only; no new tab, no forced pan or zoom, and no loss of source editor focus. If a matching module is in the same source, select it in the existing diagram.
+- Add analyzer, placement and cursor-location regressions, plus desktop tab-reuse assertions.
+
 ## 1.2.0 — minimal grid architecture
 
 - Replace project metadata files with automatically persisted VS Code workspace preferences; serialize concurrent writes, debounce viewport updates, retain only manual overrides, validate stored data and bound retention.

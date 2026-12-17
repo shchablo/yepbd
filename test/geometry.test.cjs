@@ -38,3 +38,14 @@ test('inert timescale directive does not hide a module',()=>{
 });
 test('fan-out grows a compatible routing tree without exhausting the small-design budget',()=>{const bodies=[{x:0,y:0,w:8,h:10},...Array.from({length:50},(_,i)=>({x:20+(i%5)*14,y:Math.floor(i/5)*12,w:8,h:6}))];const a={x:9,y:5,side:1},ends=bodies.slice(1).map(r=>({x:r.x-1,y:r.y+3,side:-1})),router=new GridRouter(bodies,[a,...ends]);const paths=ends.map(b=>router.route(a,b,'clock'));assert.ok(paths.every(x=>x&&pathClear(x,bodies)));assert.ok(mergeSegments(paths).junctions.length>0);});
 test('automatic layout is deterministic, cycle-safe, and keeps rectangles separate',()=>{const {automaticPositions}=require('../dist/host/geometry');const d=run('module c(input logic a,output logic b); endmodule module top; wire x,y,z; c a(y,x), b(x,y), c0(y,z), isolated(); endmodule');const sizes=new Map(d.nodes.map(n=>[n.id,{w:8,h:6}])),l=emptyLayout(),pos=automaticPositions(d,d.nodes,l,sizes);assert.deepEqual(pos,automaticPositions(d,d.nodes,l,sizes));assert.equal(pos.size,d.nodes.length);const rs=d.nodes.map(n=>({...pos.get(n.id),...sizes.get(n.id)}));assert.ok(rs.every((r,i)=>rs.slice(i+1).every(q=>!overlaps(r,q,4))));});
+
+test('whole-object reference layout follows visual binding sides, not fabricated direction',()=>{
+ const {automaticPositions}=require('../dist/host/geometry');const d=run('module top; missing object(); missing conv(.dst(object)); missing sink(.clk(object.clk)); endmodule');const sizes=new Map(d.nodes.map(n=>[n.id,{w:10,h:8}]));const pos=automaticPositions(d,d.nodes,emptyLayout(),sizes);const get=n=>pos.get(d.nodes.find(x=>x.name===n).id).x;assert.ok(get('conv')<get('object')&&get('object')<get('sink'));
+});
+
+test('undriven declared wire keeps its physically connected consumers visible without inventing a driver',()=>{
+ const d=run('module sink(input logic a); endmodule module top; wire x; sink a(x),b(x); endmodule');const n=d.nets.find(n=>n.name==='x');assert.equal(visiblePairs(n,new Set(d.nodes.map(n=>n.id))).length,1);assert.ok(n.endpoints.every(e=>e.role==='consumer'));assert.ok(d.issues.some(i=>i.name==='x'&&i.status==='Undriven'));
+});
+test('large same-range fan-out creates exactly one branch per destination',()=>{
+ const endpoints=Array.from({length:5000},(_,i)=>({node:String(i),port:String(i),role:i===0?'driver':'consumer'}));const n={id:'n',name:'n',uncertain:false,endpoints};const pairs=visiblePairs(n,new Set(endpoints.map(e=>e.node)));assert.equal(pairs.length,4999);assert.ok(pairs.every(([a])=>a.port==='0'));
+});

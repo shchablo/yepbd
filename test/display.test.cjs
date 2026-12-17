@@ -81,7 +81,21 @@ test('actual interface parameter values determine flattened member widths',()=>{
  const d=run('interface bus #(parameter W=4); logic [W-1:0] data; modport rx(input data); endinterface module c(bus.rx p); endmodule module top; bus #(.W(8)) b(); c u(.p(b)); endmodule');
  const u=d.nodes.find(n=>n.name==='u');assert.deepEqual(u.ports.map(p=>[p.name,p.width,p.direction]),[['p.data',8,'input']]);assert.equal(d.nets.find(n=>n.name==='b.data').width,8);assert.ok(!d.nets.some(n=>n.kind==='reference'));
 });
-test('missing definitions do not produce fake interface ports or confirmed directions',()=>{
+test('missing definitions preserve explicit object bindings without confirmed directions',()=>{
  const d=run('module top; missing sig(); missing_child u(.vif(sig),.clk(sig.clk)); assign sig.trigger=1; endmodule');
- const u=d.nodes.find(n=>n.name==='u'),sig=d.nodes.find(n=>n.name==='sig');assert.deepEqual(u.ports.map(p=>p.name),['clk']);assert.equal(u.ports[0].direction,'unknown');assert.ok(sig.ports.every(p=>p.direction==='unknown'));assert.equal(portSide(sig.ports.find(p=>p.name==='trigger')),'left');assert.equal(portSide(sig.ports.find(p=>p.name==='clk')),'right');assert.ok(d.nets.every(n=>n.uncertain));
+ const u=d.nodes.find(n=>n.name==='u'),sig=d.nodes.find(n=>n.name==='sig');assert.deepEqual(u.ports.map(p=>p.name),['vif','clk']);assert.equal(u.ports[0].direction,'unknown');assert.ok(sig.ports.every(p=>p.direction==='unknown'));assert.equal(portSide(sig.ports.find(p=>p.name==='trigger')),'left');assert.equal(portSide(sig.ports.find(p=>p.name==='clk')),'right');assert.ok(d.nets.every(n=>n.uncertain));
+});
+
+test('Reveal targets the cursor in the current source, not a coincident offset elsewhere',()=>{
+ const {revealTarget}=require('../dist/host/display');const text='module c(input logic a); endmodule module top(input logic a); c u(a); endmodule';const d=run(text);
+ const u=d.nodes.find(n=>n.name==='u');assert.deepEqual(revealTarget(d,uri,text.indexOf('u(a)')),{node:u.id});assert.equal(revealTarget(d,'file:///else.sv',u.location.start),undefined);
+ const a=d.nets.find(n=>n.name==='a');assert.deepEqual(revealTarget(d,uri,a.location.start),{signal:maskKey('net',a.id)});assert.equal(revealTarget(d,uri,0),undefined);
+});
+
+test('Reveal highlights every generated instance sharing the source declaration',()=>{
+ const {revealTarget}=require('../dist/host/display');const text='module c(); endmodule module top; for(genvar i=0;i<3;i++) begin:g c u(); end endmodule';const d=run(text);assert.deepEqual(revealTarget(d,uri,text.indexOf('u()')),{nodes:d.nodes.filter(n=>n.kind==='instance').map(n=>n.id)});
+});
+test('verification flags undriven inputs, open input ports and overlapping known drivers, but not unused or disjoint ranges',()=>{
+ const {verificationDiagnostics}=require('../dist/host/display');const d=run('module src(output logic a); endmodule module sink(input logic a); endmodule module top; wire x,y,unused; wire [1:0] z; src a0(x),a1(x),a2(z[0]),a3(z[1]); sink b0(y),b1(); endmodule');
+ const messages=verificationDiagnostics(d).map(x=>x.message);assert.ok(messages.some(x=>x.includes('top.x: Potential multiple drivers')));assert.ok(messages.some(x=>x.includes('top.y: Undriven')));assert.ok(messages.some(x=>x.includes('b1.a: Open port')));assert.ok(!messages.some(x=>x.includes('top.z: Potential')||x.includes('unused')));assert.deepEqual(verificationDiagnostics({...d,incomplete:true}),[]);
 });

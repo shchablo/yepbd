@@ -1,5 +1,6 @@
 import { Design, Diagnostic, Direction, Endpoint, Issue, Location, Net, Node, Parameter, Port, Source } from './model';
 import { group, integer, lex, loc, split, Token } from './lexer';
+import { inferVirtualSides } from './display';
 interface Decl {
     name: string;
     direction: Direction;
@@ -20,6 +21,7 @@ interface Instance {
     bindings: Binding[];
     overrides: Binding[];
     dimensions?: Token[][];
+    scopeNames?: Map<string,string>;
     location: Location;
 }
 interface Definition {
@@ -32,6 +34,7 @@ interface Definition {
     params: Map<string, Token[]>;
     localparams: Set<string>;
     instances: Instance[];
+    generates: Generate[];
     modports: Map<string, Map<string, Direction>>;
     logic: Token[][];
     uncertain: boolean;
@@ -52,7 +55,8 @@ function diag(ds: Diagnostic[], location: Location, message: string, severity: D
 function declarations(ts: Token[], source: Source, diagnostics: Diagnostic[], inherited?: Decl): Decl[] {
     const result: Decl[] = [];
     let previous = inherited;
-    for (const part of split(ts)) {
+    for (const raw of split(ts)) {
+        const part=raw.slice(skipAttributes(raw,0));
         if (!part.length)
             continue;
         const p = split(part, '=')[0];
@@ -125,7 +129,7 @@ function parameters(ts: Token[], into: Map<string, Token[]>, source: Source, ds:
     if (local) locals.add(name);
 } }
 function bindings(ts: Token[], source: Source): Binding[] { if (!ts.length)
-    return []; return split(ts).map((p, i) => { const location = loc(source, p[0] ?? ts[0]); if (p[0]?.text === '.' && p[1]?.text === '*' && p.length === 2)
+    return []; return split(ts).map((p, i) => { const location = {uri:source.uri,start:(p[0]??ts[0]).start,end:(p.at(-1)??ts[0]).end}; if (p[0]?.text === '.' && p[1]?.text === '*' && p.length === 2)
     return { wildcard: true, expression: [], location }; if (p[0]?.text === '.' && id(p[1])) {
     if (p.length === 2)
         return { name: p[1].text, expression: [p[1]], location };
@@ -134,8 +138,14 @@ function bindings(ts: Token[], source: Source): Binding[] { if (!ts.length)
         throw Error('Invalid named binding');
     return { name: p[1].text, expression: g.inner, location };
 } return { expression: p, location }; }); }
+function skipAttributes(ts:Token[],start:number):number{
+    let i=start;while(ts[i]?.text==='('&&ts[i+1]?.text==='*'){
+        const g=group(ts,i);if(g.inner.at(-1)?.text!=='*')throw Error('Malformed attribute');i=g.next;
+    }return i;
+}
+const nonInstances=new Set(['assert','assume','cover','restrict','expect','bind','property','sequence','checker','return','import','export','typedef','let','alias','defparam','clocking','default','disable','wait','force','release']);
 function parseInstances(ts: Token[], s: Source): Instance[] | undefined {
-    if (!id(ts[0])) return;
+    if (!id(ts[0])||nonInstances.has(ts[0].text)) return;
     let i=1,overrides:Binding[]=[];
     if(ts[i]?.text==='#'){const g=group(ts,i+1);overrides=bindings(g.inner,s);i=g.next;}
     const result:Instance[]=[];
@@ -153,25 +163,168 @@ function statementEnd(ts: Token[], start: number): number { for (let i = start; 
 // Parse the supported statement shapes without treating a control-flow branch as a net.
 function logicEnd(ts: Token[], start: number, depth = 0): number {
     if (depth > 100) throw Error('Procedural nesting limit');
-    if (ts[start]?.text === 'begin') {
-        let i = start + 1;
-        while (i < ts.length && ts[i].text !== 'end') i = logicEnd(ts, i, depth + 1);
-        if (ts[i]?.text !== 'end') throw Error('Missing end');
-        return i + 1;
+    const kind=ts[start]?.text, next=(i:number)=>logicEnd(ts,i,depth+1);
+    if(['unique','unique0','priority'].includes(kind))return next(start+1);
+    if(kind==='begin'){
+        let i=start+1;if(ts[i]?.text===':'&&id(ts[i+1]))i+=2;
+        while(i<ts.length&&ts[i].text!=='end')i=next(i);
+        if(ts[i++]?.text!=='end')throw Error('Missing end');
+        if(ts[i]?.text===':'&&id(ts[i+1]))i+=2;return i;
     }
-    if (ts[start]?.text === 'if') {
-        const g = group(ts, start + 1);
-        const next = logicEnd(ts, g.next, depth + 1);
-        return ts[next]?.text === 'else' ? logicEnd(ts, next + 1, depth + 1) : next;
+    if(kind==='if'){
+        const end=next(group(ts,start+1).next);return ts[end]?.text==='else'?next(end+1):end;
     }
-    if (['case','casez','casex','for','foreach','while','repeat','forever','fork','do','wait'].includes(ts[start]?.text))
-        throw Error(`Unsupported procedural control ${ts[start].text}; statement boundary unknown`);
-    return statementEnd(ts, start) + 1;
+    if(['for','foreach','while','repeat','wait'].includes(kind))return next(group(ts,start+1).next);
+    if(kind==='forever')return next(start+1);
+    if(['case','casez','casex'].includes(kind)){
+        let i=group(ts,start+1).next;
+        while(i<ts.length&&ts[i].text!=='endcase'){
+            if(ts[i].text==='default'){i++;if(ts[i]?.text===':')i++;}
+            else {let ternary=0;while(i<ts.length){const t=ts[i].text;if(['(','[','{'].includes(t)){i=group(ts,i).next;continue;}if(t==='?')ternary++;else if(t===':'){if(!ternary)break;ternary--;}if(['endcase',';','end'].includes(t))throw Error('Invalid procedural case label');i++;}if(ts[i++]?.text!==':')throw Error('Missing case label');}
+            i=next(i);
+        }
+        if(ts[i++]?.text!=='endcase')throw Error('Missing endcase');return i;
+    }
+    if(kind==='fork'){
+        let i=start+1;if(ts[i]?.text===':'&&id(ts[i+1]))i+=2;
+        while(i<ts.length&&!['join','join_any','join_none'].includes(ts[i].text))i=next(i);
+        if(!['join','join_any','join_none'].includes(ts[i++]?.text))throw Error('Missing join');
+        if(ts[i]?.text===':'&&id(ts[i+1]))i+=2;return i;
+    }
+    if(kind==='do'){const i=next(start+1);if(ts[i]?.text!=='while')throw Error('Missing do-while condition');const end=group(ts,i+1).next;if(ts[end]?.text!==';')throw Error('Missing do-while semicolon');return end+1;}
+    if(kind==='@'){return next(ts[start+1]?.text==='*'?start+2:group(ts,start+1).next);}
+    if(kind==='#'){const end=ts[start+1]?.text==='('?group(ts,start+1).next:start+2;return next(end);}
+    if(!kind||['end','endcase','else','join','join_any','join_none'].includes(kind))throw Error('Invalid procedural boundary');
+    return statementEnd(ts,start)+1;
+}
+const assertionWords=new Set(['assert','assume','cover','restrict','expect']);
+function assertionEnd(ts:Token[],start:number):number{
+    let i=start;if(id(ts[i])&&ts[i+1]?.text===':'&&assertionWords.has(ts[i+2]?.text))i+=2;
+    if(!assertionWords.has(ts[i]?.text))return start;
+    i++;if(['property','sequence','final'].includes(ts[i]?.text))i++;
+    if(ts[i]?.text==='#'&&ts[i+1]?.text==='0')i+=2;
+    i=group(ts,i).next;
+    if(ts[i]?.text==='else')return logicEnd(ts,i+1);
+    i=logicEnd(ts,i);return ts[i]?.text==='else'?logicEnd(ts,i+1):i;
 }
 function proceduralEnd(ts: Token[], start: number): number {
     let i = start + 1;
     if (ts[i]?.text === '@') i = ts[i+1]?.text === '*' ? i + 2 : group(ts, i + 1).next;
     return logicEnd(ts, i);
+}
+// Generate syntax is parsed without executing it. Elaboration uses the selected module's
+// supported constant environment, and always retains the original source locations.
+type Generate =
+    | {kind:'item'; tokens:Token[]; start:Token}
+    | {kind:'unsupported'; start:Token}
+    | {kind:'logic';tokens:Token[];start:Token}
+    | {kind:'block'; name?:string; items:Generate[]; start:Token}
+    | {kind:'for'; name:string; header:Token[]; body:Generate; start:Token}
+    | {kind:'if'; name:string; condition:Token[]; yes:Generate; no?:Generate; start:Token}
+    | {kind:'case'; name:string; expression:Token[]; arms:{values:Token[][]; body:Generate; fallback:boolean}[]; start:Token};
+function parseGenerate(ts:Token[], i:number, numbering:{next:number}, depth=0, branch=false):{item:Generate;next:number}{
+    if(depth>64)throw Error('Generate nesting limit');
+    i=skipAttributes(ts,i);const start=ts[i];if(!start)throw Error('Missing generate item');
+    const parse=(at:number, branch=false)=>parseGenerate(ts,at,numbering,depth+1,branch);
+    if(start.text==='begin'){
+        i++;let name:string|undefined;
+        if(ts[i]?.text===':'){if(!id(ts[i+1]))throw Error('Invalid generate label');name=ts[i+1].text;i+=2;}
+        if(!branch){const implicit=`genblk${++numbering.next}`;name??=implicit;}
+        const items:Generate[]=[],children={next:0};
+        while(i<ts.length&&ts[i].text!=='end'){const x=parseGenerate(ts,i,children,depth+1);items.push(x.item);i=x.next;}
+        if(ts[i++]?.text!=='end')throw Error('Missing generate end');
+        if(ts[i]?.text===':'){if(!id(ts[i+1]))throw Error('Invalid end label');i+=2;}
+        return{item:{kind:'block',name,items,start},next:i};
+    }
+    if(start.text==='casez'||start.text==='casex'){let next=i+1,level=1;for(;next<ts.length&&level;next++){if(['case','casez','casex'].includes(ts[next].text))level++;else if(ts[next].text==='endcase')level--;}if(level)throw Error('Missing generate endcase');if(!branch)numbering.next++;return{item:{kind:'unsupported',start},next};}
+    if(start.text==='for'||start.text==='if'||start.text==='case'){
+        const name=`genblk${branch?numbering.next:++numbering.next}`,g=group(ts,i+1);i=g.next;
+        if(start.text==='for'){const b=parse(i,true);return{item:{kind:'for',name,header:g.inner,body:b.item,start},next:b.next};}
+        if(start.text==='if'){const y=parse(i,true);i=y.next;let no:Generate|undefined;if(ts[i]?.text==='else'){const n=parse(i+1,true);no=n.item;i=n.next;}return{item:{kind:'if',name,condition:g.inner,yes:y.item,no,start},next:i};}
+        const arms:{values:Token[][];body:Generate;fallback:boolean}[]=[];
+        while(i<ts.length&&ts[i].text!=='endcase'){
+            const fallback=ts[i].text==='default';let values:Token[][]=[];
+            if(fallback){i++;if(ts[i]?.text===':')i++;}
+            else{const from=i;while(i<ts.length&&ts[i].text!==':'){if(['(','[','{'].includes(ts[i].text)){i=group(ts,i).next;continue;}if(['endcase',';','?'].includes(ts[i].text))throw Error('Unsupported generate case label');i++;}if(ts[i]?.text!==':')throw Error('Missing case colon');values=split(ts.slice(from,i));i++;}
+            const b=parse(i,true);arms.push({values,body:b.item,fallback});i=b.next;
+        }
+        if(ts[i++]?.text!=='endcase')throw Error('Missing generate endcase');return{item:{kind:'case',name,expression:g.inner,arms,start},next:i};
+    }
+    const assertion=assertionEnd(ts,i);if(assertion!==i)return{item:{kind:'unsupported',start},next:assertion};
+    if(['always','always_ff','always_comb','always_latch','initial','final'].includes(start.text)){
+        // Never reinterpret procedural statements as structural instances.
+        const next=proceduralEnd(ts,i);return{item:{kind:'logic',tokens:ts.slice(i,next),start},next};
+    }
+    const blocks:Record<string,string>={function:'endfunction',task:'endtask',class:'endclass',property:'endproperty',sequence:'endsequence',checker:'endchecker',clocking:'endclocking',covergroup:'endgroup'};
+    if(Object.hasOwn(blocks,start.text)){let next=i+1;while(next<ts.length&&ts[next].text!==blocks[start.text])next++;if(next===ts.length)throw Error(`Missing ${blocks[start.text]}`);next++;if(ts[next]?.text===':')next+=2;return{item:{kind:'unsupported',start},next};}
+    if(['end','endgenerate','endcase','else','generate','casez','casex'].includes(start.text))throw Error(`Unsupported generate boundary ${start.text}`);
+    const stop=statementEnd(ts,i);return{item:{kind:'item',tokens:ts.slice(i,stop),start},next:stop+1};
+}
+interface GenerateScope {prefix:string; constants:Map<string,number>; names:Map<string,string>; unknown:Set<string>}
+function elaborateGenerate(d:Definition,env:Map<string,number>,ds:Diagnostic[]):Definition{
+    if(!d.generates.length)return d;
+    const out:Definition={...d,instances:[...d.instances],signals:[...d.signals],logic:[...d.logic]};
+    let work=0;const limit=2048,tokenLimit=500000;let tokens=0;
+    const warn=(t:Token,message:string)=>{diag(ds,loc(d.source,t),message);out.uncertain=true;};
+    const charge=(n=1)=>{work+=n;if(work>limit||tokens>tokenLimit)throw Error('Generate expansion limit (2048 items / 500000 tokens)');};
+    const scoped=(parent:GenerateScope,name:string):GenerateScope=>({prefix:parent.prefix+name+'.',constants:new Map(parent.constants),names:new Map(parent.names),unknown:new Set(parent.unknown)});
+    const number=(t:Token,n:number):Token=>({...t,text:String(n),kind:'number'});
+    const substitute=(ts:Token[],scope:GenerateScope):Token[]=>{
+        tokens+=ts.length;if(tokens>tokenLimit)throw Error('Generate token limit');
+        return ts.map((t,i)=>{if(t.kind!=='id'||ts[i-1]?.text==='.'||ts[i-1]?.text==='::'||ts[i+1]?.text==='::')return t;
+            if(scope.unknown.has(t.text))return {...t,text:scope.prefix+'<unresolved:'+t.text+'>'};
+            if(scope.names.has(t.text))return {...t,text:scope.names.get(t.text)!};
+            if(scope.constants.has(t.text))return number(t,scope.constants.get(t.text)!);return t;});
+    };
+    const evalConst=(ts:Token[],scope:GenerateScope)=>integer(ts,scope.constants);
+    function sequence(items:Generate[],scope:GenerateScope){
+        // Predeclare local objects before processing connections (forward references, scope isolation).
+        const parsed=new Map<Generate,Instance[]>(),signals=new Map<Generate,Decl[]>();
+        for(const item of items){if(item.kind!=='item'||!item.tokens.length)continue;const part=item.tokens,t=part[0];
+            if(types.has(t.text)){const before=ds.length,decl=declarations(part,d.source,ds);if(ds.length!==before)out.uncertain=true;signals.set(item,decl);for(const p of decl){scope.names.set(p.name,scope.prefix+p.name);scope.constants.delete(p.name);scope.unknown.delete(p.name);}}
+            else if(!['parameter','localparam','genvar','assign','import','typedef','assert','assume','cover','bind','return'].includes(t.text)){const inst=parseInstances(part,d.source);if(inst){parsed.set(item,inst);for(const p of inst){scope.names.set(p.name,scope.prefix+p.name);scope.constants.delete(p.name);scope.unknown.delete(p.name);}}}
+        }
+        // Local parameters are evaluated in declaration order before instance expressions.
+        for(const item of items)if(item.kind==='item'&&['parameter','localparam'].includes(item.tokens[0]?.text)){
+            const defs=new Map<string,Token[]>(),locals=new Set<string>(),before=ds.length;parameters(item.tokens,defs,d.source,ds,locals);if(ds.length!==before)out.uncertain=true;
+            for(const [name,expr]of defs){const value=evalConst(expr,scope);scope.constants.delete(name);scope.names.delete(name);scope.unknown.delete(name);if(value===undefined){scope.unknown.add(name);warn(item.start,`Unresolved generate parameter ${scope.prefix+name}`);}else scope.constants.set(name,value);}
+        }
+        for(const item of items){charge();if(item.kind!=='item'){visit(item,scope);continue;}
+            const part=item.tokens,t=part[0];if(!t||['parameter','localparam','genvar'].includes(t.text))continue;
+            if(signals.has(item)){for(const p of signals.get(item)!){out.signals.push({...p,name:scope.prefix+p.name,range:p.range?substitute(p.range,scope):undefined});}if(part.some(t=>t.text==='='))warn(t,'Generate declaration initializer is not analyzed');continue;}
+            if(parsed.has(item)){for(const inst of parsed.get(item)!){charge();out.instances.push({...inst,name:scope.prefix+inst.name,scopeNames:new Map(scope.names),bindings:inst.bindings.map(b=>({...b,expression:substitute(b.expression,scope)})),overrides:inst.overrides.map(b=>({...b,expression:substitute(b.expression,scope)})),dimensions:inst.dimensions?.map(t=>substitute(t,scope))});}continue;}
+            if(t.text==='assign'){out.logic.push(substitute(part,scope));continue;}
+            warn(t,`Unsupported generate item ${t.text}; skipped`);
+        }
+    }
+    function branch(body:Generate,parent:GenerateScope,name:string,index?:number){const label=body.kind==='block'?body.name??name:name;if(index===undefined&&(body.kind==='if'||body.kind==='case')){visit({...body,name},parent);return;}const scope=scoped(parent,label+(index===undefined?'':`[${index}]`));sequence(body.kind==='block'?body.items:[body],scope);}
+    function visit(item:Generate,scope:GenerateScope){
+        if(item.kind==='unsupported'){warn(item.start,'Unsupported generate item; block skipped');return;}
+        if(item.kind==='logic'){out.logic.push(substitute(item.tokens,scope));return;}
+        if(item.kind==='item'){sequence([item],scope);return;}
+        if(item.kind==='block'){branch(item,scope,item.name??'genblk');return;}
+        if(item.kind==='if'){const condition=evalConst(item.condition,scope);if(condition===undefined){warn(item.start,'Unresolved generate if condition; branches not elaborated');return;}const body=condition?item.yes:item.no;if(body)branch(body,scope,item.name);return;}
+        if(item.kind==='case'){const value=evalConst(item.expression,scope),arms=item.arms.map(a=>({...a,evaluated:a.values.map(v=>evalConst(v,scope))}));if(value===undefined||arms.some(a=>a.evaluated.some(v=>v===undefined))||arms.filter(a=>a.fallback).length>1){warn(item.start,'Unresolved generate case; branches not elaborated');return;}const match=arms.find(a=>!a.fallback&&a.evaluated.includes(value))??arms.find(a=>a.fallback);if(match)branch(match.body,scope,item.name);return;}
+        const parts=split(item.header,';');const init=parts[0]?.[0]?.text==='genvar'?parts[0].slice(1):parts[0];
+        if(parts.length!==3||!init||!id(init[0])||init[1]?.text!=='='){warn(item.start,'Unsupported generate for initializer');return;}
+        const variable=init[0].text,first=evalConst(init.slice(2),scope),step=parts[2];
+        if(first===undefined){warn(item.start,'Unresolved generate for initializer');return;}
+        const loop={...scope,constants:new Map(scope.constants),names:new Map(scope.names),unknown:new Set(scope.unknown)};loop.names.delete(variable);loop.unknown.delete(variable);
+        const values:number[]=[],seen=new Set<number>();let value=first;
+        while(true){loop.constants.set(variable,value);const condition=evalConst(parts[1],loop);if(condition===undefined){warn(item.start,'Unresolved generate for condition');return;}if(!condition)break;
+            if(seen.has(value)||values.length>=limit){warn(item.start,'Generate for is cyclic or exceeds 2048 iterations; not elaborated');return;}seen.add(value);values.push(value);
+            let next:number|undefined;
+            if(step.length===2&&((step[0].text===variable&&['++','--'].includes(step[1].text))||(step[1].text===variable&&['++','--'].includes(step[0].text))))next=value+(step.some(t=>t.text==='++')?1:-1);
+            else if(step[0]?.text===variable){const rhs=evalConst(step.slice(2),loop);if(rhs!==undefined){if(step[1]?.text==='=')next=rhs;else if(step[1]?.text==='+=')next=value+rhs;else if(step[1]?.text==='-=')next=value-rhs;}}
+            if(next===undefined||!Number.isSafeInteger(next)){warn(item.start,'Unsupported generate for step');return;}value=next;
+        }
+        for(const index of values){charge();loop.constants.set(variable,index);branch(item.body,loop,item.name,index);}
+    }
+    const root:GenerateScope={prefix:'',constants:new Map(env),names:new Map(),unknown:new Set()};
+    // Each top-level construct is transactional: a limit must not expose a truncated loop as a complete one.
+    for(const item of d.generates){const sizes=[out.instances.length,out.signals.length,out.logic.length];try{visit(item,root);}catch(e){out.instances.length=sizes[0];out.signals.length=sizes[1];out.logic.length=sizes[2];warn(item.start,`Generate skipped: ${String(e)}`);}}
+    out.instances.sort((a,b)=>a.location.start-b.location.start);
+    return out;
 }
 export function parseProject(sources: Source[], macros: Record<string, string> = {}): Project {
     const diagnostics: Diagnostic[] = [], definitions = new Map<string, Definition[]>();
@@ -187,29 +340,55 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
         }
         const ts: Token[] = [];
         let macroUnsafe = false;
+        // Per-file numeric definitions and conditional presence are safe only when known.
+        // An absent external definition is not proof of an inactive branch.
+        const values=new Map<string,string|undefined>(Object.entries(macros)), absent=new Set<string>();
+        const stack:{parent:boolean;active:boolean;taken:boolean;otherwise:boolean}[]=[];
+        const active=()=>stack.at(-1)?.active??true;
+        const warn=(t:Token,msg:string)=>{diag(diagnostics,loc(source,t),msg+'; source excluded');macroUnsafe=true;};
+        const defined=(name:string)=>values.has(name)?true:absent.has(name)?false:undefined;
         for (let ti=0;ti<l.tokens.length;ti++) {
             const t=l.tokens[ti];
-            if(t.kind==='macro'&&t.text==='`timescale'){
+            if(t.kind!=='macro'){if(active())ts.push(t);continue;}
+            const command=t.text.slice(1);
+            if(directives.has(command)){
                 const end=source.text.slice(t.end).search(/[\r\n]/),lineEnd=end<0?source.text.length:t.end+end;
                 const rest=source.text.slice(t.end,lineEnd).replace(/\/\/.*$/,'').trim();
-                if(/^\d+\s*(?:s|ms|us|ns|ps|fs)\s*\/\s*\d+\s*(?:s|ms|us|ns|ps|fs)$/.test(rest)){
-                    while(ti+1<l.tokens.length&&l.tokens[ti+1].start<lineEnd)ti++;
-                    continue;
+                const wasActive=active();
+                // Directives are line-based here; multiline macros and include expansion remain unsupported.
+                while(ti+1<l.tokens.length&&l.tokens[ti+1].start<lineEnd)ti++;
+                if(command==='ifdef'||command==='ifndef'){
+                    const valid=/^[A-Za-z_]\w*$/.test(rest),known=valid?defined(rest):undefined;
+                    if(wasActive&&known===undefined)warn(t,`Unresolved preprocessor condition ${rest||command}`);
+                    if(stack.length>=128){warn(t,'Preprocessor nesting limit');break;}
+                    const taken=wasActive&&known!==undefined&&(command==='ifdef'?known:!known);
+                    stack.push({parent:wasActive,active:taken,taken,otherwise:false});continue;
                 }
+                if(command==='elsif'||command==='else'||command==='endif'){
+                    const frame=stack.at(-1);if(!frame){warn(t,`Unexpected preprocessor ${command}`);continue;}
+                    if(command==='endif'){if(rest)warn(t,'Unexpected endif argument');stack.pop();continue;}
+                    if(frame.otherwise){warn(t,`Unexpected ${command} after else`);continue;}
+                    if(command==='else'){if(rest)warn(t,'Unexpected else argument');frame.otherwise=true;frame.active=frame.parent&&!frame.taken;frame.taken||=frame.active;continue;}
+                    const known=/^[A-Za-z_]\w*$/.test(rest)?defined(rest):undefined;
+                    if(frame.parent&&!frame.taken&&known===undefined)warn(t,`Unresolved preprocessor condition ${rest||command}`);
+                    frame.active=frame.parent&&!frame.taken&&known===true;frame.taken||=frame.active;continue;
+                }
+                if(!wasActive)continue;
+                if(command==='timescale'&&/^\d+\s*(?:s|ms|us|ns|ps|fs)\s*\/\s*\d+\s*(?:s|ms|us|ns|ps|fs)$/.test(rest))continue;
+                if(command==='default_nettype'&&/^(?:none|wire)$/.test(rest))continue;
+                if(command==='define'){
+                    const m=/^([A-Za-z_]\w*)(?:\s+(\d+))?$/.exec(rest);
+                    if(m){values.set(m[1],m[2]);absent.delete(m[1]);continue;}
+                }
+                if(command==='undef'&&/^[A-Za-z_]\w*$/.test(rest)){values.delete(rest);absent.add(rest);continue;}
+                warn(t,`Unsupported preprocessor directive or macro ${t.text}`);continue;
             }
-            if (t.kind === 'macro') {
-                const value = Object.hasOwn(macros, t.text.slice(1)) ? macros[t.text.slice(1)] : undefined;
-                if (!directives.has(t.text.slice(1)) && value !== undefined && /^\d+$/.test(value)) {
-                    ts.push({ ...t, text: value, kind: 'number' });
-                }
-                else {
-                    diag(diagnostics, loc(source, t), `Unsupported preprocessor directive or macro ${t.text}; source excluded`);
-                    macroUnsafe = true;
-                }
-            }
-            else
-                ts.push(t);
+            if(!active())continue;
+            const value=values.get(command);
+            if(value!==undefined&&/^\d+$/.test(value))ts.push({...t,text:value,kind:'number'});
+            else warn(t,`Unsupported preprocessor directive or macro ${t.text}`);
         }
+        if(stack.length){diag(diagnostics,{uri:source.uri,start:0,end:0},'Unclosed preprocessor conditional; source excluded');macroUnsafe=true;}
         if (macroUnsafe) {
             reliable = false;
             unreliableSources.add(source.uri);
@@ -239,7 +418,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
             }
             const body = ts.slice(i + 1, end);
             i = end;
-            const d: Definition = { name: name.text, kind, source, location: loc(source, name), ports: [], signals: [], params: new Map(), localparams: new Set(), instances: [], modports: new Map(), logic: [], uncertain: false };
+            const d: Definition = { name: name.text, kind, source, location: loc(source, name), ports: [], signals: [], params: new Map(), localparams: new Set(), instances: [], generates: [], modports: new Map(), logic: [], uncertain: false };
             try {
                 let j = 0;
                 if (body[j]?.text === '#') {
@@ -259,13 +438,24 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                 }
                 if (body[j++]?.text !== ';')
                     throw Error('Missing header semicolon');
+                const barePorts=d.ports.length>0&&d.ports.every(p=>p.direction==='unknown'&&!p.interfaceType);
+                const bodyPorts=new Set<string>();
+                const numbering={next:0};
                 while (j < body.length) {
+                    j=skipAttributes(body,j);if(j>=body.length)throw Error('Attribute without module item');
                     const t = body[j];
                     if (t.text === ';') {
                         j++;
                         continue;
                     }
-                    const explicitBlocks: Record<string,string> = {generate:'endgenerate',function:'endfunction',task:'endtask',class:'endclass'};
+                    if(t.text==='generate'){
+                        j++;
+                        while(j<body.length&&body[j].text!=='endgenerate'){const parsed=parseGenerate(body,j,numbering);d.generates.push(parsed.item);j=parsed.next;}
+                        if(body[j++]?.text!=='endgenerate')throw Error('Missing endgenerate');
+                        continue;
+                    }
+                    if(['for','if','case','casez','casex','begin'].includes(t.text)){const parsed=parseGenerate(body,j,numbering);d.generates.push(parsed.item);j=parsed.next;continue;}
+                    const explicitBlocks: Record<string,string> = {function:'endfunction',task:'endtask',class:'endclass',property:'endproperty',sequence:'endsequence',checker:'endchecker',clocking:'endclocking',covergroup:'endgroup'};
                     if (Object.hasOwn(explicitBlocks,t.text)) {
                         // Known scope boundary: skip unsupported contents, never treat nested statements as module instances.
                         let depth=1,k=j+1;for(;k<body.length&&depth;k++){if(body[k].text===t.text)depth++;else if(body[k].text===explicitBlocks[t.text])depth--;}
@@ -274,7 +464,8 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                         if(body[j]?.text===':'&&id(body[j+1]))j+=2;
                         continue;
                     }
-                    if (['typedef','genvar'].includes(t.text)) {
+                    if(t.text==='genvar'){j=statementEnd(body,j)+1;continue;}
+                    if (t.text==='typedef') {
                         diag(diagnostics,loc(source,t),`Unsupported structural declaration ${t.text}; declaration skipped`);d.uncertain=true;j=statementEnd(body,j)+1;continue;
                     }
                     if (['for','if','case','package'].includes(t.text)) {
@@ -282,7 +473,8 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                         d.uncertain = true;
                         break;
                     }
-                    if (['always', 'always_ff', 'always_comb', 'always_latch', 'initial'].includes(t.text)) {
+                    const assertion=assertionEnd(body,j);if(assertion!==j){diag(diagnostics,loc(source,t),'Assertion preserved in source; assertion semantics not analyzed');d.uncertain=true;j=assertion;continue;}
+                    if (['always', 'always_ff', 'always_comb', 'always_latch', 'initial','final'].includes(t.text)) {
                         const next = proceduralEnd(body, j);
                         d.logic.push(body.slice(j, next));
                         j = next;
@@ -308,6 +500,11 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                         const before = diagnostics.length;
                         parameters(part, d.params, source, diagnostics, d.localparams);
                         if (diagnostics.length !== before) d.uncertain = true;
+                    }
+                    else if (directions.has(t.text)&&barePorts) {
+                        const before=diagnostics.length,ports=declarations(part,source,diagnostics);
+                        if(diagnostics.length!==before)d.uncertain=true;
+                        for(const p of ports){const index=d.ports.findIndex(q=>q.name===p.name);if(index<0||bodyPorts.has(p.name)){diag(diagnostics,p.location,`Unmatched or duplicate body port ${p.name}`);d.uncertain=true;}else{d.ports[index]=p;bodyPorts.add(p.name);}}
                     }
                     else if (types.has(t.text)) {
                         const before = diagnostics.length;
@@ -356,7 +553,7 @@ export function parseProject(sources: Source[], macros: Record<string, string> =
                 }
             }
             if (d.ports.some(p => p.direction === 'unknown' && !p.interfaceType)) {
-                diag(diagnostics, d.location, 'Non-ANSI or untyped port declaration is unsupported');
+                diag(diagnostics, d.location, 'Port direction is missing or unsupported');
                 d.uncertain = true;
             }
             const entries = definitions.get(d.name) ?? [];
@@ -388,17 +585,6 @@ function nodeParameters(def: Definition | undefined, env: Map<string, number> | 
         return {name, value:env.has(name)?String(env.get(name)):bindText(override?.expression??expr)||'(empty)', local:def.localparams.has(name)};
     });
 }
-// Only determine which side is convenient for unknown member references. Never change RTL direction.
-function referenceSides(nodes: Node[], nets: Net[]) {
-    const ports = new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const)));
-    for (const net of nets) for (const e of net.endpoints) {
-        const p=ports.get(e.port);
-        if (!p || p.direction!=='unknown' || !p.referenceOnly) continue;
-        const others=net.endpoints.filter(x=>x.port!==e.port).map(x=>ports.get(x.port)?.direction);
-        // A member written by another block is placed on its left; otherwise it is placed on the right.
-        p.displaySide=others.includes('output')&&!others.includes('input')?'left':'right';
-    }
-}
 function invalidOverrides(d: Definition, overrides: Binding[], parent: Map<string, number>): boolean {
     const names = overrides.flatMap(b => b.name ? [b.name] : []);
     return (names.length > 0 && names.length !== overrides.length) || new Set(names).size !== names.length ||
@@ -416,11 +602,11 @@ function bounds(d: Decl, env: Map<string, number>): [
     return; const a = integer(s[0], env), b = integer(s[1], env); return a === undefined || b === undefined ? undefined : [Math.min(a, b), Math.max(a, b)]; }
 export function analyze(project: Project, uri: string, module: string): Design {
     const diagnostics = [...project.diagnostics], nodes: Node[] = [], nets = new Map<string, Net>(), issues: Issue[] = [];
-    const d = project.definitions.get(module)?.find(x => x.source.uri === uri && x.kind === 'module');
-    if (!d)
+    const definition = project.definitions.get(module)?.find(x => x.source.uri === uri && x.kind === 'module');
+    if (!definition)
         return { module, nodes, nets: [], issues, diagnostics, reliable: false };
     const interfaceSignals = new Map<string, {group: string; interfaceType: string}>();
-    const env = envFor(d), decls = new Map<string, Decl>(), ranges = new Map<string, [
+    const env = envFor(definition), d=elaborateGenerate(definition,env,diagnostics), decls = new Map<string, Decl>(), ranges = new Map<string, [
         number,
         number
     ] | undefined>();
@@ -430,8 +616,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
         diag(diagnostics, decl.location, `Duplicate signal ${name}`);
         incomplete = true;
         return;
-    } decls.set(name, decl); ranges.set(name, bounds(decl, e)); const w = width(decl, e); if (w === undefined)
-        diag(diagnostics, decl.location, `Unresolved packed width for ${name}`); nets.set(name, { id: stable(module, 'net', name), name, width: w, endpoints: [], uncertain: w === undefined, group: interfaceSignals.get(name)?.group, location: decl.location }); };
+    } decls.set(name, decl); ranges.set(name, bounds(decl, e)); const w = width(decl, e); if (w === undefined) {diag(diagnostics, decl.location, `Unresolved packed width for ${name}`);incomplete=true;} nets.set(name, { id: stable(module, 'net', name), name, width: w, endpoints: [], uncertain: w === undefined, group: interfaceSignals.get(name)?.group, location: decl.location }); };
     const interfaceMembers = (decl: Decl, e: Map<string, number>, boundEnv?:Map<string,number>): {
         decl: Decl;
         env: Map<string, number>;
@@ -495,6 +680,9 @@ export function analyze(project: Project, uri: string, module: string): Design {
         p.status = 'unknown';
         n.uncertain = true;
         diag(diagnostics, p.location, `Uncertain width or direction for ${name}`);
+        // The literal binding to this declared signal is known; electrical role/width is not.
+        n.endpoints.push({node:node.id,port:p.id,role:'unknown',range});
+        p.reference=name;
         incomplete = true;
         return;
     } n.endpoints.push({ node: node.id, port: p.id, role, range }); p.status = 'connected'; }
@@ -514,22 +702,34 @@ export function analyze(project: Project, uri: string, module: string): Design {
         port: Port;
         expression: Token[];
     }[] = [];
-    function reference(ts: Token[]): {
-        name: string;
-        range?: [
-            number,
-            number
-        ];
-    } | undefined { if (!id(ts[0]))
-        return; let name = ts[0].text, i = 1; if (ts[i]?.text === '.' && id(ts[i + 1])) {
-        name += '.' + ts[i + 1].text;
-        i += 2;
-    } if (i === ts.length)
-        return { name }; if (ts[i]?.text !== '[')
-        return; try {
+    // Find static hierarchy prefixes without treating a packed select as a scope.
+    function pathPrefixes(ts:Token[]):{name:string;next:number}[]{
+        if(!id(ts[0]))return [];
+        let name=ts[0].text,i=1;const out=[{name,next:i}];
+        while(i<ts.length){
+            if(ts[i].text==='.'&&id(ts[i+1])){name+='.'+ts[i+1].text;i+=2;}
+            else if(ts[i].text==='['){const g=group(ts,i),index=integer(g.inner,env);if(index===undefined)break;name+=`[${index}]`;i=g.next;}
+            else break;
+            out.push({name,next:i});
+        }
+        return out;
+    }
+    function reference(ts: Token[]): {name:string;range?:[number,number]}|undefined {
+        if(!id(ts[0]))return;
+        let name=ts[0].text,i=1;
+        try {
+        const candidate=pathPrefixes(ts).reverse().find(p=>decls.has(p.name)||instanceNodes.has(p.name));
+        if(candidate){name=candidate.name;i=candidate.next;}
+        else if(ts[i]?.text==='.'&&id(ts[i+1])){name+='.'+ts[i+1].text;i+=2;}
+        // A declared object may have members not electrically resolved. Preserve the old
+        // unresolved member reference path rather than attaching it to the whole object.
+        if(ts[i]?.text==='.'&&id(ts[i+1])){name+='.'+ts[i+1].text;i+=2;}
+        if(i===ts.length)return {name};
+        if(ts[i]?.text!=='[')return;
         const g = group(ts, i);
         if (g.next !== ts.length)
             return;
+        for(const op of ['+:','-:']){const indexed=split(g.inner,op);if(indexed.length===2){const start=integer(indexed[0],env),size=integer(indexed[1],env);if(start===undefined||size===undefined||size<1)return;const end=start+(op==='+:'?size-1:1-size);if(!Number.isSafeInteger(end))return;return{name,range:[Math.min(start,end),Math.max(start,end)]};}}
         const sides = split(g.inner, ':');
         if (sides.length > 2)
             return;
@@ -572,32 +772,46 @@ export function analyze(project: Project, uri: string, module: string): Design {
         }
     }
     function objectReference(ts: Token[]): { root: string; path: string; key: string } | undefined {
-        if (!id(ts[0]) || !instanceNodes.has(ts[0].text)) return;
-        let i = 1;
-        while (i < ts.length) {
-            if (ts[i].text === '.' && id(ts[i + 1])) { i += 2; continue; }
-            if (ts[i].text !== '[') return;
-            const g = group(ts, i);
-            if (integer(g.inner, env) === undefined) return;
-            i = g.next;
-        }
-        return { root: ts[0].text, path: ts.map(t => t.text.startsWith('\\') ? t.text + ' ' : t.text).join('').trimEnd(), key: JSON.stringify(ts.map(t => t.text)) };
+        const prefixes=pathPrefixes(ts),complete=prefixes.at(-1);
+        if(!complete||complete.next!==ts.length)return;
+        const root=prefixes.reverse().find(p=>instanceNodes.has(p.name));
+        if(!root)return;
+        const path=ts.some(t=>t.text.startsWith('\\'))?bindText(ts):complete.name;
+        // Canonical static paths also unify a generated local reference with the same
+        // explicit hierarchical reference from outside that generate block.
+        const key=JSON.stringify((ts.some(t=>t.text.startsWith('\\'))?ts:lex({uri:d.source.uri,text:path}).tokens).map(t=>t.text));
+        return {root:root.name,path,key};
     }
     function linkReference(node: Node, port: Port, ts: Token[]) {
         const ref = objectReference(ts);
-        if (!ref || ref.path === ref.root) return;
+        if (!ref) return;
         const root = instanceNodes.get(ref.root)!;
         if (root === node) return;
         port.reference = ref.path;
         let n = referenceNets.get(ref.key);
         if (!n) {
-            const existing = root.ports.find(p=>p.reference===ref.path);
-            const anchor: Port = existing ?? { id: stable(root.id, 'reference', ref.key), name: ref.path.slice(ref.root.length).replace(/^\./, ''), direction: 'unknown', status: 'unknown', location: root.location, reference: ref.path, referenceOnly: true };
+            const existing = root.ports.find(p=>p.referenceOnly&&p.reference===ref.path);
+            const anchor: Port = existing ?? { id: stable(root.id, 'reference', ref.key), name: ref.path===ref.root ? ref.root : ref.path.slice(ref.root.length).replace(/^\./, ''), direction: 'unknown', status: 'unknown', location: root.location, reference: ref.path, referenceOnly: true };
             if(!existing)root.ports.push(anchor);
             n = { id: stable(module, 'reference', ref.key), name: ref.path, kind: 'reference', group: ref.root, location: port.location, uncertain: true, endpoints: [{node: root.id, port: anchor.id, role: 'unknown'}] };
             referenceNets.set(ref.key, n);
         }
         if (!n.endpoints.some(e => e.port === port.id)) n.endpoints.push({node: node.id, port: port.id, role: 'unknown'});
+    }
+    function preserveBinding(node:Node,port:Port,exp:Token[]){
+        if(!exp.length)return;
+        port.reference??=bindText(exp);
+        const r=reference(exp);
+        if(r&&nets.has(r.name)){attach(node,port,r.name,r.range);return;}
+        linkReference(node,port,exp);
+        // Preserve the actual expression for tooltips even when no safe net can be drawn.
+        port.reference??=bindText(exp);
+    }
+    function extraBinding(node:Node,b:Binding,i:number){
+        if(b.wildcard)return;
+        const name=b.name??`#${i}`,id=stable(node.id,'unresolved-binding',name,String(i));
+        const port:Port={id,name,direction:'unknown',location:b.location,status:b.expression.length?'unknown':'open'};
+        node.ports.push(port);preserveBinding(node,port,b.expression);
     }
     const processed = new Set<string>();
     for (const inst of d.instances) {
@@ -611,12 +825,10 @@ export function analyze(project: Project, uri: string, module: string): Design {
             node.parameters = nodeParameters(undefined, undefined, inst.overrides);
             for (const [i, b] of inst.bindings.entries()) {
                 if (!b.wildcard) {
-                    const object=objectReference(b.expression);
-                    if(object&&object.path===object.root){diag(diagnostics,b.location,`Interface/object binding ${b.name??`#${i}`} cannot be expanded without its port definition`);continue;}
                     const port: Port = { id: stable(node.id, b.name ?? `#${i}`), name: b.name ?? `#${i}`, direction: 'unknown', location: b.location, status: b.expression.length ? 'unknown' : 'open' };
                     if (node.ports.some(p => p.id === port.id)) continue;
                     node.ports.push(port);
-                    linkReference(node, port, b.expression);
+                    preserveBinding(node,port,b.expression);
                 }
             }
             incomplete = true;
@@ -639,18 +851,20 @@ export function analyze(project: Project, uri: string, module: string): Design {
         }
         if (mixed || new Set(names).size !== names.length || inst.bindings.filter(b => b.wildcard).length > 1) {
             diag(diagnostics, inst.location, 'Ambiguous or mixed port bindings');
+            inst.bindings.forEach((b,i)=>extraBinding(node,b,i));
             incomplete = true;
             continue;
         }
-        for (const b of inst.bindings)
-            if (b.name && !def.ports.some(p => p.name === b.name)) {
-                diag(diagnostics, b.location, `Unknown port ${b.name}`);
+        for (const [i,b] of inst.bindings.entries())
+            if (b.name ? !def.ports.some(p => p.name === b.name) : !b.wildcard && i>=def.ports.length) {
+                if(b.name)diag(diagnostics, b.location, `Unknown port ${b.name}`);
+                extraBinding(node,b,i);
                 incomplete = true;
             }
         for (const [i, p] of def.ports.entries()) {
             const b = inst.bindings.find((b, j) => b.name === p.name || (!b.name && !b.wildcard && i === j));
             const wildcard = !b && inst.bindings.some(b => b.wildcard);
-            const exp = b?.expression ?? (wildcard ? [{ text: p.name, kind: 'id' as const, start: inst.location.start, end: inst.location.end }] : []);
+            const exp = b?.expression ?? (wildcard ? [{ text: inst.scopeNames?.get(p.name)??p.name, kind: 'id' as const, start: inst.location.start, end: inst.location.end }] : []);
             const pd = { ...p, location: b?.location ?? inst.location };
             if (p.interfaceType) {
                 const r = reference(exp);
@@ -671,14 +885,19 @@ export function analyze(project: Project, uri: string, module: string): Design {
                         }
                     }
                 }
-                // Only member signals belong on a block. Never add an aggregate interface port.
+                // Expand real members when possible; otherwise retain only the explicit source binding.
                 if(!members.length) {
                     diag(diagnostics,pd.location,`Interface port ${p.name} cannot be expanded`);
                     incomplete=true;
+                    if(objectReference(exp)){
+                        const port:Port={id:stable(node.id,p.name),name:p.name,direction:'unknown',location:pd.location,status:'unknown',referenceOnly:true};
+                        node.ports.push(port);linkReference(node,port,exp);
+                    }
                 }
                 continue;
             }
             const port = makePort(node, pd, ie);
+            if(exp.length)port.reference=bindText(exp);
             if (!exp.length) {
                 port.status = 'open';
                 continue;
@@ -686,7 +905,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
             const r = reference(exp);
             if (r) {
                 attach(node, port, r.name, r.range);
-                if (port.status === 'unknown') linkReference(node, port, exp);
+                if (port.status === 'unknown'&&!nets.get(r.name)?.endpoints.some(e=>e.port===port.id)) linkReference(node, port, exp);
                 continue;
             }
             if (objectReference(exp)) {
@@ -710,11 +929,12 @@ export function analyze(project: Project, uri: string, module: string): Design {
         }
     }
     // Conservative read/write analysis: accept flat assignments and event controls only.
-    function reads(ts: Token[]): Set<string> | undefined { const out = new Set<string>(); let expectOperand = true, depth = 0; const binary = new Set(['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '&&', '||', '==', '!=', '<', '>', '<=', '>=']); for (let i = 0; i < ts.length; i++) {
+    function reads(ts: Token[],nesting=0): Set<string> | undefined { if(nesting>64)return;const out = new Set<string>(); let expectOperand = true, depth = 0;const conditions:number[]=[]; const binary = new Set(['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '&&', '||', '==', '!=', '<', '>', '<=', '>=']); for (let i = 0; i < ts.length; i++) {
         const t = ts[i];
         if (expectOperand) {
             if (['+', '-', '~', '!', '&', '|', '^'].includes(t.text))
                 continue;
+            if(t.text==='{'){let g:ReturnType<typeof group>;try{g=group(ts,i);}catch{return;} for(const item of split(g.inner)){const r=reads(item,nesting+1);if(!r)return;for(const name of r)out.add(name);}i=g.next-1;expectOperand=false;continue;}
             if (t.text === '(') {
                 depth++;
                 continue;
@@ -735,15 +955,17 @@ export function analyze(project: Project, uri: string, module: string): Design {
             out.add(name);
             expectOperand = false;
         }
+        else if(t.text==='?'){conditions.push(depth);expectOperand=true;}
+        else if(t.text===':'){if(conditions.pop()!==depth)return;expectOperand=true;}
         else if (t.text === ')' && depth > 0) {
-            depth--;
+            if(conditions.at(-1)===depth)return;depth--;
         }
         else if (binary.has(t.text)) {
             expectOperand = true;
         }
         else
             return;
-    } return !expectOperand && depth === 0 ? out : undefined; }
+    } return !expectOperand && depth === 0 && !conditions.length ? out : undefined; }
     function eventReads(ts: Token[]): Set<string> | undefined { if (ts.length === 1 && ts[0].text === '*')
         return new Set(); const result = new Set<string>(); let start = 0; for (let i = 0; i <= ts.length; i++) {
         if (i === ts.length || ts[i].text === 'or' || ts[i].text === ',') {
@@ -783,10 +1005,10 @@ export function analyze(project: Project, uri: string, module: string): Design {
         function visit(start: number, depth = 0): number {
             if (depth > 100) throw Error('Procedural nesting limit');
             if (t[start]?.text === 'begin') {
-                let i = start + 1;
+                let i = start + 1;if(t[i]?.text===':'&&id(t[i+1]))i+=2;
                 while (i < t.length && t[i].text !== 'end') i = visit(i, depth + 1);
                 if (t[i]?.text !== 'end') throw Error('Missing end');
-                return i + 1;
+                i++;if(t[i]?.text===':'&&id(t[i+1]))i+=2;return i;
             }
             if (t[start]?.text === 'if') {
                 const g = group(t, start + 1), r = reads(g.inner);
@@ -795,6 +1017,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
                 const next = visit(g.next, depth + 1);
                 return t[next]?.text === 'else' ? visit(next + 1, depth + 1) : next;
             }
+            if(['for','foreach','while','repeat','forever','wait','do','case','casez','casex','fork','@','#'].includes(t[start]?.text))throw Error('Unsupported procedural control');
             const end = statementEnd(t, start), stmt = t.slice(start, end);
             if (!stmt.length) return end + 1;
             const eq = stmt.findIndex(x => x.text === '=' || x.text === '<=');
@@ -889,11 +1112,18 @@ export function analyze(project: Project, uri: string, module: string): Design {
             }
         }
     }
+    if(!incomplete)for(const [name,n] of nets){
+        if(n.uncertain)continue;
+        const drivers=n.endpoints.filter(e=>e.role==='driver');
+        const sorted=drivers.map(e=>e.range??ranges.get(name)??[0,0]).sort((a,b)=>a[0]-b[0]);
+        let high=-Infinity,overlap=false;for(const r of sorted){if(r[0]<=high)overlap=true;high=Math.max(high,r[1]);}
+        if(overlap&&n.location)issues.push({name,owner:module,type:'signal',width:n.width,status:'Potential multiple drivers',location:n.location,...interfaceSignals.get(name)});
+    }
     if (incomplete) {
         for (const n of nets.values()) n.uncertain = true;
         for (const issue of issues) if (issue.status !== 'Open port') issue.status = 'Unknown connectivity';
     }
     const allNets = [...nets.values(), ...referenceNets.values()];
-    referenceSides(nodes, allNets);
-    return { module, nodes, nets: allNets, issues, diagnostics, reliable: !project.unreliableSources.has(uri) };
+    inferVirtualSides(nodes, allNets);
+    return { module, nodes, nets: allNets, issues, diagnostics, reliable: !project.unreliableSources.has(uri), incomplete };
 }

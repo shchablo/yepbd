@@ -7,12 +7,17 @@ const os = require('node:os');
 exports.run = async function run() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yepbd-test-'));
   const filename = path.join(dir, 'design.sv');
-  const text = 'module c(input logic a); endmodule\nmodule top(input logic a); c u(a); endmodule\n';
+  const text = 'module c(input logic a); endmodule\nmodule top(input logic a); wire x; c u(a); c undriven(x); endmodule\n';
   await fs.writeFile(filename, text);
   try {
     const uri = vscode.Uri.file(filename);
     const doc = await vscode.workspace.openTextDocument(uri);
-    await vscode.window.showTextDocument(doc);
+    const sourceEditor=await vscode.window.showTextDocument(doc);
+    const diagramTabs=()=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(t=>t.input instanceof vscode.TabInputCustom&&t.input.viewType==='yepbd.blockDesign'&&t.input.uri.toString()===uri.toString());
+    const atInstance=doc.positionAt(text.indexOf('u(a)'));
+    sourceEditor.selection=new vscode.Selection(atInstance,atInstance);
+    await vscode.commands.executeCommand('yepbd.reveal');
+    assert.equal(diagramTabs().length,0,'Reveal does not open a new diagram');
     await vscode.commands.executeCommand('yepbd.open', uri);
     let tab;
     for (let i=0; i<50 && !tab; i++) {
@@ -20,6 +25,19 @@ exports.run = async function run() {
       if(!tab) await new Promise(resolve=>setTimeout(resolve,100));
     }
     assert.ok(tab, 'YepBD opens as an optional custom editor');
+    let verificationFound=false;
+    for(let i=0;i<80&&!verificationFound;i++){
+      verificationFound=vscode.languages.getDiagnostics(uri).some(d=>d.source==='YepBD'&&d.message.includes('top.x: Undriven'));
+      if(!verificationFound)await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.ok(verificationFound,'Structural verification reaches the Problems API');
+
+    const beforeReveal=diagramTabs().length;
+    const textView=await vscode.window.showTextDocument(doc,{viewColumn:sourceEditor.viewColumn,preserveFocus:false});
+    textView.selection=new vscode.Selection(atInstance,atInstance);
+    await vscode.commands.executeCommand('yepbd.reveal');
+    assert.equal(diagramTabs().length,beforeReveal,'Reveal reuses the already open diagram');
+    assert.equal(vscode.window.activeTextEditor?.document.uri.toString(),uri.toString(),'Reveal preserves text editor focus');
     await vscode.commands.executeCommand('yepbd.fit');
     await vscode.commands.executeCommand('yepbd.refresh');
     assert.equal(doc.getText(),text);
