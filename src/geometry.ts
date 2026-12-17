@@ -1,7 +1,7 @@
 import type { Design, Layout, Point, Node } from './model.js';
 import { drives, isMasked, maskKey, portSide, visiblePairs } from './display.js';
 export interface Rect { x:number; y:number; w:number; h:number; }
-export interface Anchor extends Point { side:-1|1; }
+export interface Anchor extends Point { side:-1|1|2; }
 export interface Segment { a:Point; b:Point; }
 const key=(p:Point)=>`${p.x},${p.y}`;
 const equal=(a:Point,b:Point)=>a.x===b.x&&a.y===b.y;
@@ -30,7 +30,7 @@ export function automaticPositions(design:Design,nodes:Node[],layout:Layout,size
         // Source-reference ordering is not semantic direction. Follow visual sides for placement only.
         const ap=ports.get(a.port),bp=ports.get(b.port),visual=net.kind==='reference'||!drives(a)&&!drives(b);
         if(visual&&ap&&bp&&portSide(ap)==='left'&&portSide(bp)==='right')[a,b]=[b,a];
-        const visualFlow=visual&&ap&&bp&&portSide(ap)!==portSide(bp);
+        const visualFlow=visual&&ap&&bp&&portSide(ap)!=='bottom'&&portSide(bp)!=='bottom'&&portSide(ap)!==portSide(bp);
         if(a.node===b.node||byId.get(b.node)?.kind==='top'||!drives(a)&&!visualFlow)continue;
         const targets=next.get(a.node)??new Set<string>();if(!targets.has(b.node)){targets.add(b.node);incoming.set(b.node,(incoming.get(b.node)??0)+1);}next.set(a.node,targets);
     }}
@@ -44,6 +44,8 @@ export function automaticPositions(design:Design,nodes:Node[],layout:Layout,size
     const out=new Map<string,Point>();let x=0;for(const [,col] of [...columns].sort(([a],[b])=>a-b)){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+4;maxW=Math.max(maxW,size.w);}x+=maxW+8;}return out;
 }
 const directions=[{x:1,y:0},{x:0,y:1},{x:-1,y:0},{x:0,y:-1}];
+const outward=(a:Anchor)=>a.side===2?1:a.side===1?0:2;
+const lead=(a:Anchor):Point=>{const d=directions[outward(a)];return{x:a.x+d.x,y:a.y+d.y};};
 const axis=(d:number)=>d%2;
 const edgeKey=(a:Point,b:Point)=>a.x<b.x||a.x===b.x&&a.y<b.y?`${key(a)}:${key(b)}`:`${key(b)}:${key(a)}`;
 interface Occupant { group:string; edges:number; }
@@ -59,7 +61,7 @@ export class GridRouter {
     private trees=new Map<string,Map<string,Map<string,Point>>>();
     private leads=new Map<string,string>();
     private budget:number;
-    constructor(private readonly bodies:Rect[],anchors:Anchor[]=[],budget=400000){this.anchorCells=new Set(anchors.map(key));this.leadCells=new Set(anchors.map(a=>key({x:a.x+a.side,y:a.y})));this.budget=budget;}
+    constructor(private readonly bodies:Rect[],anchors:Anchor[]=[],budget=400000){this.anchorCells=new Set(anchors.map(key));this.leadCells=new Set(anchors.map(a=>key(lead(a))));this.budget=budget;}
     private blocked(p:Point){const k=key(p),cached=this.blockedCache.get(k);if(cached!==undefined)return cached;const value=this.bodies.some(r=>inside(p,r));this.blockedCache.set(k,value);return value;}
     private occupants(p:Point,group:string){return (this.vertices.get(key(p))??[]).filter(o=>o.group!==group);}
     private canCross(p:Point,dir:number,group:string){const opposite=axis(dir)===0?10:5;return this.occupants(p,group).every(o=>o.edges===opposite);}
@@ -92,21 +94,21 @@ export class GridRouter {
         for(let i=0;i<queue.length;i++)for(const p of tree.get(key(queue[i]))?.values()??[]){if(!parents.has(key(p))){parents.set(key(p),queue[i]);queue.push(p);}}
         const fromRoot=(p:Point)=>{const path:Point[]=[];let cursor:Point|undefined=p;while(cursor){path.push(cursor);cursor=parents.get(key(cursor));}return path.reverse();};
         if(parents.has(key(b)))return fromRoot(b);
-        const lead={x:b.x+b.side,y:b.y},dir=b.side===1?0:2;
-        const candidates=queue.filter(p=>!this.anchorCells.has(key(p))&&!this.leadCells.has(key(p))&&!this.occupants(p,group).length).sort((x,y)=>distance(x,lead)-distance(y,lead)||x.y-y.y||x.x-y.x);
+        const entry=lead(b),dir=outward(b);
+        const candidates=queue.filter(p=>!this.anchorCells.has(key(p))&&!this.leadCells.has(key(p))&&!this.occupants(p,group).length).sort((x,y)=>distance(x,entry)-distance(y,entry)||x.y-y.y||x.x-y.x);
         const join=new Set(candidates.map(key));
         // A* can terminate at the first compatible tree vertex it reaches. This avoids
         // routing every fan-out branch all the way from the original driver.
         for(const target of candidates.slice(0,4)){
-            const branch=this.search(lead,target,group,12,dir,4,shared,join)??this.search(lead,target,group,40,dir,4,shared,join);
+            const branch=this.search(entry,target,group,12,dir,4,shared,join)??this.search(entry,target,group,40,dir,4,shared,join);
             if(branch)return [...fromRoot(branch.at(-1)!),...branch.reverse().slice(1),{x:b.x,y:b.y}];
         }return;
     }
     route(a:Anchor,b:Anchor,group:string,net=group):Point[]|undefined{
         if(equal(a,b)||this.blocked(a)||this.blocked(b))return;
-        const first={x:a.x+a.side,y:a.y},last={x:b.x+b.side,y:b.y};
+        const first=lead(a),last=lead(b);
         if(this.blocked(first)||this.blocked(last)||this.anchorCells.has(key(first))||this.anchorCells.has(key(last)))return;
-        const startDir=a.side===1?0:2,endDir=b.side===1?2:0;
+        const startDir=outward(a),endDir=(outward(b)+2)%4;
         // A shared physical bus port may carry different slices. Only its own lead
         // is reusable across slice groups; the remaining paths stay independent.
         const shared=new Set<string>();

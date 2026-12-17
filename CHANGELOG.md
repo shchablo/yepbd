@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 — neutral bottom ports
+
+- Keep declared inputs on the left and outputs on the right. Use the bottom edge for bidirectional ports and unknown interface or logic directions when visual evidence is missing or contradictory. Remove arbitrary and block-balance fallback guesses. Preserve semantic directions, endpoint roles and uncertain connections.
+- Extend the integer grid router with vertical bottom exits and approaches, including obstacle avoidance and compatible shared routing trees. Bottom signal labels can collapse independently, with distinct grid anchors and automatically restored workspace preferences. Existing signal highlighting, navigation, masking and keyboard movement are unchanged.
+- 103 regression tests and compiled SVG Chromium smoke checks; no new dependencies, toolbar controls or project metadata.
+
 ## 1.4.0 — structural coverage and verification
 
 - Retain explicit bindings to declared wires even when the child definition, port direction or width is unresolved; display these connections as uncertain, never as inferred electrical drivers. Keep invalid/extra binding names and original expressions available for inspection.

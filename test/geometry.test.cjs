@@ -49,3 +49,13 @@ test('undriven declared wire keeps its physically connected consumers visible wi
 test('large same-range fan-out creates exactly one branch per destination',()=>{
  const endpoints=Array.from({length:5000},(_,i)=>({node:String(i),port:String(i),role:i===0?'driver':'consumer'}));const n={id:'n',name:'n',uncertain:false,endpoints};const pairs=visiblePairs(n,new Set(endpoints.map(e=>e.node)));assert.equal(pairs.length,4999);assert.ok(pairs.every(([a])=>a.port==='0'));
 });
+
+test('bottom ports route vertically at both ends, including obstacle detours',()=>{
+ const a={x:3,y:7,side:2}, b={x:17,y:7,side:2};const boxes=[{x:0,y:0,w:6,h:6},{x:14,y:0,w:6,h:6},{x:8,y:5,w:4,h:5}];
+ const path=route(a,b,boxes);assert.ok(path);assert.ok(pathClear(path,boxes));assert.equal(path[1].x,a.x);assert.ok(path[1].y>a.y);assert.equal(path.at(-2).x,b.x);assert.ok(path.at(-2).y>b.y);assert.deepEqual(path,route(a,b,boxes));
+});
+test('bottom ports support mixed-side fan-out with a reusable safe routing tree',()=>{
+ const a={x:3,y:7,side:2}, b={x:15,y:3,side:-1},c={x:19,y:7,side:2};const boxes=[{x:0,y:0,w:6,h:6},{x:16,y:0,w:6,h:6}];const router=new GridRouter(boxes,[a,b,c]);
+ const p=router.route(a,b,'n'),q=router.route(a,c,'n');assert.ok(p&&q);assert.ok(pathClear(p,boxes)&&pathClear(q,boxes));assert.equal(p[1].x,a.x);assert.equal(q[1].x,a.x);assert.equal(q.at(-2).x,c.x);assert.ok(q.at(-2).y>c.y);
+});
+test('blocked bottom lead is rejected, not routed through a lower block',()=>{assert.equal(route({x:3,y:7,side:2},{x:20,y:3,side:-1},[{x:0,y:8,w:6,h:6}]),undefined);});

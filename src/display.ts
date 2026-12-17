@@ -47,63 +47,59 @@ export function hiddenPorts(entries: ListEntry[], layout: Layout): Set<string> {
 import type { Endpoint, Net, Node, Port } from './model.js';
 export const rangesOverlap = (a:Endpoint,b:Endpoint) => !a.range || !b.range || a.range[0]<=b.range[1] && b.range[0]<=a.range[1];
 export const drives = (e:Endpoint) => e.role==='driver'||e.role==='both';
-export function portSide(p:Port): 'left'|'right' {return p.direction==='output' ? 'right':p.direction==='unknown' ? p.displaySide ?? (p.referenceOnly?'right':'left'):'left';}
-// A visual guess is intentionally separate from Port.direction and Endpoint.role.
-// Named conventions are soft evidence; real declarations and read/write boundaries win.
+export type PortSide = 'left'|'right'|'bottom';
+export function portSide(p:Port):PortSide {return p.direction==='output'?'right':p.direction==='input'?'left':p.direction==='inout'?'bottom':p.displaySide??'bottom';}
+// Naming evidence is visual only. No fallback based on arbitrary port ordering or block balance.
 function nameHint(name:string):number {
     const words=name.replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    const first=words[0],last=words.at(-1);
-    if(['i','in','input','rx','src','source','din'].includes(first)||['i','in','input','rx','din'].includes(last??''))return -7;
-    if(['o','out','output','tx','dst','dest','dout'].includes(first)||['o','out','output','tx','dout'].includes(last??''))return 7;
-    if(words.some(w=>['clk','clock','rst','reset','resetn','rstn','aclk','aresetn'].includes(w)))return -5;
-    return 0;
+    const first=words[0],last=words.at(-1)??'';
+    const input=['i','in','input','rx','src','source','din'].includes(first)||['i','in','input','rx','din'].includes(last);
+    const output=['o','out','output','tx','dst','dest','dout'].includes(first)||['o','out','output','tx','dout'].includes(last);
+    if(input&&output)return 0;
+    if(input)return -1;
+    if(output)return 1;
+    return words.some(w=>['clk','clock','rst','reset','resetn','rstn','aclk','aresetn'].includes(w))?-1:0;
 }
 export function inferVirtualSides(nodes:Node[],nets:Net[]):void {
     const ports=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const)));
-    const owner=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,n] as const)));
+    const interfacePorts=new Set(nodes.filter(n=>n.interfaceInstance).flatMap(n=>n.ports.map(p=>p.id)));
     const roots=new Set(nets.filter(n=>n.kind==='reference').flatMap(n=>n.endpoints.length?[n.endpoints[0].port]:[]));
-    const whole=new Set<string>();
-    const refsByPort=new Map<string,Net[]>();
-    for(const n of nets)for(const e of n.endpoints){const list=refsByPort.get(e.port)??[];list.push(n);refsByPort.set(e.port,list);if(n.kind==='reference'&&n.name===n.group)whole.add(e.port);}
-    const scores=new Map<string,number>(),reasons=new Map<string,string>();
-    const set=(p:Port,score:number,reason:string)=>{scores.set(p.id,score);reasons.set(p.id,reason);};
-    for(const p of ports.values()){
-        if(p.direction!=='unknown'){set(p,p.direction==='output'?100:p.direction==='input'?-100:0,'Declared direction');continue;}
-        const hint=roots.has(p.id)||owner.get(p.id)?.interfaceInstance&&p.referenceOnly?0:nameHint(p.name);
-        set(p,hint|| (roots.has(p.id)||p.referenceOnly?1:-1),hint?'Port naming convention':'Stable default');
-    }
-    // Use real neighbouring directions when present. Source references are not drivers.
+    const byPort=new Map<string,Net[]>();
+    for(const n of nets)for(const e of n.endpoints){const list=byPort.get(e.port)??[];list.push(n);byPort.set(e.port,list);}
+    const side=(sign:number):PortSide=>sign<0?'left':sign>0?'right':'bottom';
+    const signs=(values:number[])=>new Set(values.filter(Boolean));
+    const result=(p:Port,evidence:Set<number>,hint:number,reason:string)=>{
+        const v=evidence.size===1?[...evidence][0]:0;
+        const conflict=evidence.size>1;
+        p.displaySide=side(conflict?0:v||hint);
+        p.displayReason=conflict?'Conflicting direction evidence':v?reason:hint?'Port naming convention':'Direction cannot be determined';
+    };
+    // Real directions (including PL read/write boundaries) are never changed.
     for(const p of ports.values()){
         if(p.direction!=='unknown')continue;
-        let evidence=0;
-        for(const n of refsByPort.get(p.id)??[]){
-            const related=n.kind==='reference'?(n.endpoints[0].port===p.id?n.endpoints.slice(1):n.endpoints.slice(0,1)):n.endpoints.filter(e=>e.port!==p.id);
-            for(const e of related){const q=ports.get(e.port);if(e.role==='driver')evidence-=20;else if(e.role==='consumer')evidence+=20;else if(e.role==='unknown'){if(q?.direction==='output')evidence-=20;else if(q?.direction==='input')evidence+=20;}}
+        const hint=roots.has(p.id)||interfacePorts.has(p.id)?0:nameHint(p.name),evidence:number[]=[];
+        for(const n of byPort.get(p.id)??[]){
+            const related=n.kind==='reference'?(n.endpoints[0]?.port===p.id?n.endpoints.slice(1):n.endpoints.slice(0,1)):n.endpoints.filter(e=>e.port!==p.id);
+            for(const e of related){const q=ports.get(e.port);
+                if(e.role==='driver')evidence.push(-1);else if(e.role==='consumer')evidence.push(1);else if(e.role==='both')evidence.push(-1,1);
+                else if(q?.direction==='output')evidence.push(-1);else if(q?.direction==='input')evidence.push(1);else if(q?.direction==='inout')evidence.push(-1,1);
+            }
         }
-        if(evidence)set(p,evidence+(scores.get(p.id)??0),'Declared direction of connected port');
+        result(p,signs(evidence),hint,'Declared direction of connected port');
     }
-    // Whole-object binding: first look for other members of the same object on this
-    // block. Otherwise use the block's other input/output evidence as a weak hint.
-    for(const p of ports.values()){
-        if(p.direction!=='unknown'||roots.has(p.id)||!whole.has(p.id)||Math.abs(scores.get(p.id)??0)>=5)continue;
-        const n=(refsByPort.get(p.id)??[]).find(n=>n.kind==='reference'&&n.name===n.group);
-        const peers=owner.get(p.id)?.ports.filter(q=>q.id!==p.id&&!roots.has(q.id)&&!whole.has(q.id))??[];
-        const same=peers.filter(q=>(refsByPort.get(q.id)??[]).some(r=>r.kind==='reference'&&r.group===n?.group));
-        const vote=(qs:Port[])=>qs.reduce((sum,q)=>sum+Math.sign(scores.get(q.id)??0)*(Math.abs(scores.get(q.id)??0)>=5?2:1),0);
-        const sameVote=vote(same),otherVote=vote(peers);
-        if(sameVote)set(p,Math.sign(sameVote)*4,'Other members of the same object');
-        else if(otherVote)set(p,-Math.sign(otherVote)*3,'Other ports of this block');
-        else set(p,-1,'Stable default for whole-object binding');
-    }
-    // Source-object anchors face their binding endpoints. Only one vote per port,
-    // and opposing evidence falls back deterministically rather than inventing a driver.
+    // An object reference can face its binding endpoint only if the latter has
+    // consistent evidence. Neutral or contradictory peers stay on the bottom.
+    const initialSides=new Map([...ports.values()].map(p=>[p.id,portSide(p)]));
     for(const p of ports.values()){
         if(p.direction!=='unknown'||!roots.has(p.id))continue;
-        let vote=0,declared=0;
-        for(const n of refsByPort.get(p.id)??[])if(n.kind==='reference'&&n.endpoints[0].port===p.id)for(const e of n.endpoints.slice(1)){const q=ports.get(e.port),score=scores.get(e.port)??0;if(q?.direction==='input')declared++;else if(q?.direction==='output')declared--;vote-=Math.sign(score)*Math.min(20,Math.abs(score));}
-        if(declared)set(p,declared*20,'Declared direction of connected port(s)');else if(vote&&Math.abs(scores.get(p.id)??0)<20)set(p,vote,'Side of connected port(s)');
+        const evidence:number[]=[];let neutral=false;
+        for(const n of byPort.get(p.id)??[])if(n.kind==='reference'&&n.endpoints[0]?.port===p.id)for(const e of n.endpoints.slice(1)){
+            const q=ports.get(e.port);if(!q)continue;
+            const s=initialSides.get(q.id);if(s==='bottom')neutral=true;else evidence.push(s==='left'?1:-1);
+        }
+        if(neutral||signs(evidence).size>1){p.displaySide='bottom';p.displayReason='Unresolved or conflicting connected port directions';}
+        else if(evidence.length)result(p,signs(evidence),0,'Direction evidence of connected port(s)');
     }
-    for(const p of ports.values())if(p.direction==='unknown'){p.displaySide=(scores.get(p.id)??-1)>0?'right':'left';p.displayReason=reasons.get(p.id);}
 }
 // Connections in the visible projection are based on the original net, not invented drivers.
 export function visiblePairs(net:Net,visible:Set<string>): [Endpoint,Endpoint][] {

@@ -6,7 +6,7 @@ const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFi
 export function point(x: unknown): x is Point { return record(x) && finite(x.x) && finite(x.y) && Number.isInteger(x.x) && Number.isInteger(x.y) && Math.abs(x.x)<=100000 && Math.abs(x.y)<=100000; }
 export function viewport(x: unknown): x is Viewport { return record(x) && finite(x.x) && finite(x.y) && typeof x.zoom === 'number' && x.zoom >= .05 && x.zoom <= 8; }
 export const sectionKey = (node: string, section: string) => JSON.stringify([node, '@', section]);
-export const sectionKeys = (d: Design) => new Set(d.nodes.flatMap(n=>['params','signals:left','signals:right'].map(s=>sectionKey(n.id,s))));
+export const sectionKeys = (d: Design) => new Set(d.nodes.flatMap(n=>['params','signals:left','signals:right','signals:bottom'].map(s=>sectionKey(n.id,s))));
 export const maskable = (k: string) => k.startsWith('["net",') || k.startsWith('["port",');
 export const collapseDefault = (k:string) => k.endsWith(',"@","params"]');
 export function setCollapsed(l: Layout,k:string,value:boolean) { if(value===collapseDefault(k)) delete l.collapsed[k]; else l.collapsed[k]=value; }
@@ -19,7 +19,7 @@ export function cleanLayout(raw: unknown, legacy=false): Layout {
         const p=legacy&&finite(v.x)&&finite(v.y)?{x:Math.round(v.x/GRID),y:Math.round(v.y/GRID)}:v;
         if(point(p))l.positions[k]={x:p.x,y:p.y};
     }
-    if(record(raw.collapsed))for(const [k,v] of Object.entries(raw.collapsed).slice(0,10000))if(k.length<=4096&&typeof v==='boolean'&&/,("@"),"(?:params|signals:left|signals:right)"\]$/.test(k))setCollapsed(l,k,v);
+    if(record(raw.collapsed))for(const [k,v] of Object.entries(raw.collapsed).slice(0,10000))if(k.length<=4096&&typeof v==='boolean'&&/,("@"),"(?:params|signals:left|signals:right|signals:bottom)"\]$/.test(k))setCollapsed(l,k,v);
     if(record(raw.masks))for(const [k,v] of Object.entries(raw.masks).slice(0,20000))if(k.length<=4096&&v===true&&maskable(k))l.masks[k]=true;
     if(viewport(raw.viewport))l.viewport={x:raw.viewport.x,y:raw.viewport.y,zoom:raw.viewport.zoom};
     return l;

@@ -99,3 +99,20 @@ test('verification flags undriven inputs, open input ports and overlapping known
  const {verificationDiagnostics}=require('../dist/host/display');const d=run('module src(output logic a); endmodule module sink(input logic a); endmodule module top; wire x,y,unused; wire [1:0] z; src a0(x),a1(x),a2(z[0]),a3(z[1]); sink b0(y),b1(); endmodule');
  const messages=verificationDiagnostics(d).map(x=>x.message);assert.ok(messages.some(x=>x.includes('top.x: Potential multiple drivers')));assert.ok(messages.some(x=>x.includes('top.y: Undriven')));assert.ok(messages.some(x=>x.includes('b1.a: Open port')));assert.ok(!messages.some(x=>x.includes('top.z: Potential')||x.includes('unused')));assert.deepEqual(verificationDiagnostics({...d,incomplete:true}),[]);
 });
+
+test('no directional evidence: unresolved interface objects and ordinary logic use independent bottom ports',()=>{
+ const d=run('module c(bus p); endmodule module top; logic shared; missing obj(); c u(.p(obj)); missing a(.value(shared)), b(.value(shared)); endmodule');
+ const obj=d.nodes.find(n=>n.name==='obj'),u=d.nodes.find(n=>n.name==='u');
+ for(const p of [...obj.ports,...u.ports,...d.nodes.filter(n=>['a','b'].includes(n.name)).flatMap(n=>n.ports)]){assert.equal(p.direction,'unknown');assert.equal(portSide(p),'bottom');}
+ assert.equal(d.nets.find(n=>n.name==='obj').endpoints.length,2);assert.equal(d.nets.find(n=>n.name==='shared').endpoints.length,2);assert.ok(d.nets.every(n=>n.uncertain));
+});
+test('contradictory connected directions stay neutral rather than guessing by count or name',()=>{
+ const d=run('module producer(output logic x); endmodule module consumer(input logic x); endmodule module top; logic shared; producer p(shared); consumer c(shared); missing m(.out(shared)); endmodule');
+ const port=d.nodes.find(n=>n.name==='m').ports[0];assert.equal(port.direction,'unknown');assert.equal(portSide(port),'bottom');assert.match(port.displayReason,/Conflicting/);
+ assert.equal(portSide(d.nodes.find(n=>n.name==='p').ports[0]),'right');assert.equal(portSide(d.nodes.find(n=>n.name==='c').ports[0]),'left');
+ assert.equal(portSide({direction:'inout'}),'bottom');
+});
+test('unresolved object member shared by known input and output stays on bottom',()=>{
+ const d=run('module producer(output logic x); endmodule module consumer(input logic x); endmodule module top; missing obj(); producer p(obj.value); consumer c(obj.value); endmodule');
+ const port=d.nodes.find(n=>n.name==='obj').ports.find(p=>p.name==='value');assert.equal(portSide(port),'bottom');assert.equal(port.direction,'unknown');
+});

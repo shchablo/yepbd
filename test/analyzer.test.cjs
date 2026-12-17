@@ -71,13 +71,13 @@ test('explicit generate scope elaborates instances and preserves later declarati
 test('unsupported typedef and function bodies are skipped at known boundaries',()=>{const d=run('module c(); endmodule module top; typedef logic data_t; function void f(); c not_instance(); endfunction c actual(); endmodule');assert.ok(node(d,'actual'));assert.equal(node(d,'not_instance'),undefined);});
 test('declared interface arrays remain visible without inventing scalar element connectivity',()=>{const d=run('interface bus; logic clk; endinterface module c(input logic a); endmodule module top; bus vif[0:3](); c u(.a(vif[0].clk)); endmodule');assert.ok(node(d,'vif[0:3]'));assert.ok(node(d,'u'));assert.ok(d.nets.some(n=>n.name==='vif[0].clk'&&n.kind==='reference'&&n.uncertain));assert.ok(!d.nets.some(n=>n.name==='vif.clk'));assert.ok(d.diagnostics.some(x=>x.message.includes('element elaboration')));});
 
-test('direct object binding survives when interface definitions are missing, including converter output',()=>{
+test('direct object binding survives when interface definitions are missing, including direction-neutral converter binding',()=>{
  const d=run(`module top; yep_vif vif(); yep_sig_vif #(.IDX(0)) sig_vif(); yep_sig_cnv #(.IDX(0)) sig_cnv(.clk(vif.clk_vif[0].clk),.rst(vif.rst_vif[0].rst),.yep_vif(vif.sig_vif[0]),.sig_vif(sig_vif)); yep_dump_counter dut(.clk(sig_vif.clk),.rst(sig_vif.rst),.count(sig_vif.tsignal)); assign sig_vif.trigger=1'b1; endmodule`);
  const cnv=node(d,'sig_cnv'),vif=node(d,'sig_vif'),p=cnv.ports.find(p=>p.name==='sig_vif'),binding=net(d,'sig_vif');
- assert.ok(p&&binding);assert.equal(p.direction,'unknown');assert.equal(p.displaySide,'right');
+ assert.ok(p&&binding);assert.equal(p.direction,'unknown');assert.equal(p.displaySide,'bottom');
  assert.equal(binding.kind,'reference');assert.equal(binding.uncertain,true);assert.equal(binding.endpoints.length,2);assert.ok(binding.endpoints.every(e=>e.role==='unknown'));
  assert.ok(binding.endpoints.some(e=>e.port===p.id));assert.ok(binding.endpoints.some(e=>e.node===vif.id));
- assert.equal(vif.ports.find(p=>p.id===binding.endpoints[0].port).displaySide,'left');
+ assert.equal(vif.ports.find(p=>p.id===binding.endpoints[0].port).displaySide,'bottom');
  assert.ok(net(d,'sig_vif.clk'));assert.ok(net(d,'sig_vif.rst'));assert.ok(net(d,'sig_vif.tsignal'));
 });
 test('a typed interface port with missing definition preserves its explicit object reference only',()=>{

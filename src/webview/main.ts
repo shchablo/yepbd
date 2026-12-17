@@ -30,17 +30,17 @@ const rect=(id:string):Rect|undefined=>{const p=positions.get(id),s=sizes.get(id
 const bodies=()=>[...nodeEls.keys()].flatMap(id=>{const r=rect(id);return r?[r]:[];});
 function label(p:Port){return `${p.direction==='inout'?'↔ ':''}${p.name}${p.width&&p.width>1?` [${p.width}]`:''}${p.constant!==undefined?` = ${p.constant}`:p.status==='open'?' ○':''}`;}
 function parameterLabel(p:{name:string;value:string;local?:boolean}){return `${p.name} = ${p.value}`;}
-interface Row{label:string;ports:Port[];side:'left'|'right';key?:string;closed?:boolean;kind:'section'|'port'|'param'|'stub';height:number;tip?:string;}
+interface Row{label:string;ports:Port[];side:'left'|'right'|'bottom';key?:string;closed?:boolean;kind:'section'|'port'|'param'|'stub';height:number;tip?:string;}
 function rows(n:Node):Row[]{
     const out:Row[]=[];
     if(n.parameters.length){const key=sectionKey(n.id,'params'),closed=layout.collapsed[key]??true;out.push({label:`${closed?'▸':'▾'} Parameters`,ports:[],side:'left',key,closed,kind:'section',height:2});if(!closed)for(const param of n.parameters)out.push({label:parameterLabel(param),ports:[],side:'left',kind:'param',height:2,tip:param.local?'localparam':'parameter'});}
-    for(const side of ['left','right'] as const){
+    for(const side of ['left','right','bottom'] as const){
         const ports=n.ports.filter(p=>!hidden.has(p.id)&&portSide(p)===side);if(!ports.length)continue;
         const key=sectionKey(n.id,`signals:${side}`),closed=layout.collapsed[key]??false;
-        const heading=ports.every(p=>p.direction===(side==='left'?'input':'output'))?(side==='left'?'Inputs':'Outputs'):'Signals';
+        const heading=side==='bottom'?'Signals':ports.every(p=>p.direction===(side==='left'?'input':'output'))?(side==='left'?'Inputs':'Outputs'):'Signals';
         out.push({label:`${closed?'▸':'▾'} ${heading}`,ports:[],side,key,closed,kind:'section',height:2});
         // Keep separate electrical anchors when collapsed; never merge different nets on one pin.
-        for(const p of ports)out.push({label:closed?'':label(p),ports:[p],side,kind:closed?'stub':'port',height:closed?1:2,tip:`${p.name} · ${p.direction==='unknown'?`direction unresolved; visual side only (${p.displayReason??'default'})`:p.direction}${p.reference?` · ${p.reference}`:''}`});
+        for(const p of ports)out.push({label:closed?'':label(p),ports:[p],side,kind:closed?'stub':'port',height:closed?1:2,tip:`${p.name} · ${p.direction==='unknown'?`direction unresolved; visual side only (${p.displayReason??'Direction cannot be determined'})`:p.direction}${p.reference?` · ${p.reference}`:''}`});
     }
     return out;
 }
@@ -48,17 +48,34 @@ function automatic(){return design?automaticPositions(design,shown(),layout,size
 function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimationFrame(frame);frame=0;}signals=signalEntries(design);instances=instanceEntries(design);hidden=projectedHiddenPorts(design,layout);world.replaceChildren();connections=el('g');blocks=el('g');world.append(connections,blocks);anchors.clear();nodeEls.clear();sizes.clear();netEls.clear();svg.classList.toggle('stale',stale);
     positions.clear();
     for(const n of design.nodes)if(layout.positions[n.id])positions.set(n.id,{...layout.positions[n.id]});
-    const geometry=shown().map(n=>{const rs=rows(n),left=rs.filter(r=>r.side==='left'),right=rs.filter(r=>r.side==='right');const w=Math.ceil(Math.max(144,Math.max(0,...left.map(r=>r.label.length))*7+Math.max(0,...right.map(r=>r.label.length))*7+32,n.name.length*8+24,n.type.length*7+24)/GRID),h=4+Math.max(left.reduce((sum,r)=>sum+r.height,0),right.reduce((sum,r)=>sum+r.height,0),1);sizes.set(n.id,{w,h});return{n,left,right,w,h};});
+    const geometry=shown().map(n=>{
+        const rs=rows(n),left=rs.filter(r=>r.side==='left'),right=rs.filter(r=>r.side==='right'),bottom=rs.filter(r=>r.side==='bottom');
+        const bottomPins=bottom.filter(r=>r.ports.length).map(r=>({row:r,span:Math.max(2,Math.ceil((r.label.length*7+16)/GRID))}));
+        const bottomWidth=bottomPins.reduce((sum,p)=>sum+p.span,0);
+        const w=Math.max(bottomWidth+2,Math.ceil(Math.max(144,Math.max(0,...left.map(r=>r.label.length))*7+Math.max(0,...right.map(r=>r.label.length))*7+32,n.name.length*8+24,n.type.length*7+24)/GRID));
+        const mainH=4+Math.max(left.reduce((sum,r)=>sum+r.height,0),right.reduce((sum,r)=>sum+r.height,0),1),h=mainH+(bottom.length?bottom[0].closed?2:4:0);
+        sizes.set(n.id,{w,h});return{n,left,right,bottom,bottomPins,bottomWidth,mainH,w,h};
+    });
     const defaults=automatic(),occupied:Rect[]=[];
     // Existing positions reserve space before adding new nodes. Never overlap block bodies.
     for(const {n,w,h} of [...geometry].sort((a,b)=>Number(positions.has(b.n.id))-Number(positions.has(a.n.id)))){const p=freePosition(positions.get(n.id)??defaults.get(n.id)!,{w,h},occupied);positions.set(n.id,p);occupied.push({...p,w,h});}
-    for(const {n,left,right,w,h} of geometry){const p=positions.get(n.id)!;const g=el('g',{class:`node ${n.kind}${n.interfaceInstance?' interface':''}${n.unresolved?' unresolved':''}`,transform:`translate(${p.x*GRID} ${p.y*GRID})`,'data-node':n.id});nodeEls.set(n.id,g);g.append(el('rect',{width:w*GRID,height:h*GRID,rx:3}),el('text',{x:10,y:19,class:'node-name'},n.name),el('text',{x:10,y:35,class:'node-type'},n.type));g.append(el('title',{},`${n.name} · ${n.type}${n.unresolved?' · definition unresolved':''}${n.definition?' · double-click to open module':''}`));
-        for(const side of ['left','right']as const){const list=side==='left'?left:right;let offset=3;for(const r of list){const x=side==='left'?0:w,y=offset+1,sign=side==='left'?-1:1;offset+=r.height;const text=el('text',{x:x*GRID-sign*10,y:y*GRID+4,'text-anchor':side==='left'?'start':'end',class:r.kind==='section'?'section-label':r.kind==='param'?'param-label':'port-label'},r.label);g.append(text);text.append(el('title',{},r.tip??r.label));if(r.ports.length)text.setAttribute('data-port',r.ports[0].id);
-            let line:SVGLineElement|undefined;if(r.ports.length){line=el('line',{x1:x*GRID,x2:(x+sign)*GRID,y1:y*GRID,y2:y*GRID,class:'port-line','data-port':r.ports[0].id});line.append(el('title',{},r.tip??r.label));g.append(line);}
-            for(const port of r.ports)anchors.set(port.id,{x:x+sign,y,side:sign});
-            const portMenu=(e:MouseEvent)=>{const ids=new Set(r.ports.map(p=>p.id));const entries=signals.filter(item=>item.ports.some(p=>ids.has(p)));const actions:MenuAction[]=[...(r.key?[{label:r.closed?'Expand':'Collapse',run:()=>send({type:'collapse',revision,key:r.key!,collapsed:!r.closed})}]:[])]; if(r.kind==='port'||r.kind==='stub'){if(r.ports.length===1)actions.push({label:r.ports[0].referenceOnly?'Go to Port Source':'Go to Binding',run:()=>send({type:'navigate',revision,port:r.ports[0].id})});if(entries.length)actions.push({label:'Highlight Signal',run:()=>{focusNode=undefined;selected.clear();selectedSignals.clear();for(const item of entries)selectedSignals.add(item.key);applySelection();}});actions.push(...maskActions(entries));} if(actions.length)showMenu(e,actions);};text.addEventListener('contextmenu',portMenu);line?.addEventListener('contextmenu',portMenu);
+    for(const {n,left,right,bottom,bottomPins,bottomWidth,mainH,w,h} of geometry){const p=positions.get(n.id)!;const g=el('g',{class:`node ${n.kind}${n.interfaceInstance?' interface':''}${n.unresolved?' unresolved':''}`,transform:`translate(${p.x*GRID} ${p.y*GRID})`,'data-node':n.id});nodeEls.set(n.id,g);g.append(el('rect',{width:w*GRID,height:h*GRID,rx:3}),el('text',{x:10,y:19,class:'node-name'},n.name),el('text',{x:10,y:35,class:'node-type'},n.type));g.append(el('title',{},`${n.name} · ${n.type}${n.unresolved?' · definition unresolved':''}${n.definition?' · double-click to open module':''}`));
+        const renderRow=(r:Row,x:number,y:number,alignment:'start'|'end'|'middle',pin?:{x:number;y:number;side:Anchor['side']})=>{
+            const text=el('text',{x,y,'text-anchor':alignment,class:r.kind==='section'?'section-label':r.kind==='param'?'param-label':'port-label'},r.label);g.append(text);text.append(el('title',{},r.tip??r.label));if(r.ports.length)text.setAttribute('data-port',r.ports[0].id);
+            let line:SVGLineElement|undefined;
+            if(pin&&r.ports.length){const dx=pin.side===2?0:pin.side,dy=pin.side===2?1:0;line=el('line',{x1:pin.x*GRID,x2:(pin.x+dx)*GRID,y1:pin.y*GRID,y2:(pin.y+dy)*GRID,class:'port-line','data-port':r.ports[0].id});line.append(el('title',{},r.tip??r.label));g.append(line);for(const port of r.ports)anchors.set(port.id,{x:pin.x+dx,y:pin.y+dy,side:pin.side});}
+            const portMenu=(e:MouseEvent)=>{const ids=new Set(r.ports.map(p=>p.id));const entries=signals.filter(item=>item.ports.some(p=>ids.has(p)));const actions:MenuAction[]=[...(r.key?[{label:r.closed?'Expand':'Collapse',run:()=>send({type:'collapse',revision,key:r.key!,collapsed:!r.closed})}]:[])];if(r.kind==='port'||r.kind==='stub'){if(r.ports.length===1)actions.push({label:r.ports[0].referenceOnly?'Go to Port Source':'Go to Binding',run:()=>send({type:'navigate',revision,port:r.ports[0].id})});if(entries.length)actions.push({label:'Highlight Signal',run:()=>{focusNode=undefined;selected.clear();selectedSignals.clear();for(const item of entries)selectedSignals.add(item.key);applySelection();}});actions.push(...maskActions(entries));}if(actions.length)showMenu(e,actions);};text.addEventListener('contextmenu',portMenu);line?.addEventListener('contextmenu',portMenu);
             if(r.key){text.addEventListener('pointerdown',e=>e.stopPropagation());text.addEventListener('click',()=>{if(!stale)send({type:'collapse',revision,key:r.key!,collapsed:!r.closed});});}
-        }}blocks.append(g);
+        };
+        for(const side of ['left','right']as const){const list=side==='left'?left:right;let offset=3;for(const r of list){const x=side==='left'?0:w,y=offset+1,sign=side==='left'?-1:1;offset+=r.height;renderRow(r,x*GRID-sign*10,y*GRID+4,side==='left'?'start':'end',{x,y,side:sign});}}
+        if(bottom.length){
+            const heading=bottom[0];heading.tip='Bidirectional or unresolved direction. Independent connections are retained.';
+            renderRow(heading,w*GRID/2,(mainH+1)*GRID,'middle');
+            // Every bottom pin has its own grid-aligned column, also when collapsed.
+            let x=Math.floor((w-bottomWidth)/2);
+            for(const {row,span} of bottomPins){const center=x+Math.floor(span/2);renderRow(row,center*GRID,(h-1)*GRID,'middle',{x:center,y:h,side:2});x+=span;}
+        }
+        blocks.append(g);
         g.addEventListener('pointerdown',e=>{if(e.button!==0||stale)return;e.stopPropagation();hideMenu();svg.focus({preventScroll:true});if(e.ctrlKey||e.metaKey||e.shiftKey){if(selected.has(n.id))selected.delete(n.id);else selected.add(n.id);}else if(!selected.has(n.id)){selected.clear();selected.add(n.id);}selectedSignals.clear();applySelection();const original=new Map([...selected].flatMap(id=>positions.has(id)&&nodeEls.has(id)?[[id,{...positions.get(id)!}] as [string,Point]]:[]));if(original.size){drag={kind:'node',pointer:e.pointerId,start:local(e),original,clicked:n.id};svg.setPointerCapture(e.pointerId);}});
         g.addEventListener('contextmenu',e=>{const item=instances.find(i=>i.node===n.id);if(item){if(!selected.has(n.id)){selected.clear();selected.add(n.id);applySelection();}showEntryMenu(e,item);}else showMenu(e,canvasActions());});
     }drawConnections();setView();renderList();applySelection();updateStatus();

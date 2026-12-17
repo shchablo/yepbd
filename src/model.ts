@@ -26,7 +26,7 @@ export interface Port {
     reference?: string;
     referenceOnly?: boolean;
     /** Presentation hint only; never an electrical direction. */
-    displaySide?: 'left' | 'right';
+    displaySide?: 'left' | 'right' | 'bottom';
     displayReason?: string;
 }
 export interface Parameter {
