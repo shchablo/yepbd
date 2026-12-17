@@ -62,10 +62,11 @@ function nameHint(name:string):number {
 }
 export function inferVirtualSides(nodes:Node[],nets:Net[]):void {
     const ports=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const)));
+    if(![...ports.values()].some(p=>p.direction==='unknown'))return;
     const interfacePorts=new Set(nodes.filter(n=>n.interfaceInstance).flatMap(n=>n.ports.map(p=>p.id)));
     const roots=new Set(nets.filter(n=>n.kind==='reference').flatMap(n=>n.endpoints.length?[n.endpoints[0].port]:[]));
     const byPort=new Map<string,Net[]>();
-    for(const n of nets)for(const e of n.endpoints){const list=byPort.get(e.port)??[];list.push(n);byPort.set(e.port,list);}
+    for(const n of nets)if(n.kind==='reference'&&n.endpoints.length){const id=n.endpoints[0].port,list=byPort.get(id)??[];list.push(n);byPort.set(id,list);}
     const side=(sign:number):PortSide=>sign<0?'left':sign>0?'right':'bottom';
     const signs=(values:number[])=>new Set(values.filter(Boolean));
     const result=(p:Port,evidence:Set<number>,hint:number,reason:string)=>{
@@ -74,18 +75,28 @@ export function inferVirtualSides(nodes:Node[],nets:Net[]):void {
         p.displaySide=side(conflict?0:v||hint);
         p.displayReason=conflict?'Conflicting direction evidence':v?reason:hint?'Port naming convention':'Direction cannot be determined';
     };
-    // Real directions (including PL read/write boundaries) are never changed.
+    // Aggregate ordinary-net evidence once, rather than traversing a fan-out
+    // for every unknown endpoint. Subtraction excludes the port itself.
+    const evidenceOf=(e:Endpoint):[number,number]=>{const q=ports.get(e.port);
+        if(e.role==='both'||e.role==='unknown'&&q?.direction==='inout')return [1,1];
+        if(e.role==='driver'||e.role==='unknown'&&q?.direction==='output')return [1,0];
+        if(e.role==='consumer'||e.role==='unknown'&&q?.direction==='input')return [0,1];return [0,0];};
+    const votes=new Map<string,[number,number]>();
+    const add=(id:string,a:number,b:number)=>{if(ports.get(id)?.direction!=='unknown')return;const v=votes.get(id)??[0,0];v[0]+=a;v[1]+=b;votes.set(id,v);};
+    for(const n of nets){
+        if(!n.endpoints.some(e=>ports.get(e.port)?.direction==='unknown'))continue;
+        if(n.kind==='reference'){
+            const first=n.endpoints[0];if(!first)continue;const [a,b]=evidenceOf(first);
+            for(const e of n.endpoints.slice(1)){const [c,d]=evidenceOf(e);add(first.port,c,d);add(e.port,a,b);}continue;
+        }
+        let a=0,b=0;const own=new Map<string,[number,number]>();
+        for(const e of n.endpoints){const [x,y]=evidenceOf(e),v=own.get(e.port)??[0,0];v[0]+=x;v[1]+=y;own.set(e.port,v);a+=x;b+=y;}
+        for(const [id,[x,y]] of own)add(id,a-x,b-y);
+    }
     for(const p of ports.values()){
         if(p.direction!=='unknown')continue;
-        const hint=roots.has(p.id)||interfacePorts.has(p.id)?0:nameHint(p.name),evidence:number[]=[];
-        for(const n of byPort.get(p.id)??[]){
-            const related=n.kind==='reference'?(n.endpoints[0]?.port===p.id?n.endpoints.slice(1):n.endpoints.slice(0,1)):n.endpoints.filter(e=>e.port!==p.id);
-            for(const e of related){const q=ports.get(e.port);
-                if(e.role==='driver')evidence.push(-1);else if(e.role==='consumer')evidence.push(1);else if(e.role==='both')evidence.push(-1,1);
-                else if(q?.direction==='output')evidence.push(-1);else if(q?.direction==='input')evidence.push(1);else if(q?.direction==='inout')evidence.push(-1,1);
-            }
-        }
-        result(p,signs(evidence),hint,'Declared direction of connected port');
+        const hint=roots.has(p.id)||interfacePorts.has(p.id)?0:nameHint(p.name),[a,b]=votes.get(p.id)??[0,0];
+        result(p,signs([a?-1:0,b?1:0]),hint,'Declared direction of connected port');
     }
     // An object reference can face its binding endpoint only if the latter has
     // consistent evidence. Neutral or contradictory peers stay on the bottom.
@@ -109,14 +120,17 @@ export function visiblePairs(net:Net,visible:Set<string>): [Endpoint,Endpoint][]
     const sameRange=endpoints.every(e=>e.range?.[0]===first.range?.[0]&&e.range?.[1]===first.range?.[1]);
     // Normal fan-out is a star in O(n), including undriven or explicitly uncertain declared wires.
     if(sameRange)return endpoints.filter(e=>e.port!==first.port).map(e=>[first,e]);
-    const ordered=[...endpoints].sort((a,b)=>Number(drives(b))-Number(drives(a)));
-    const parents=new Map<string,string>();
-    const root=(id:string)=>{let r=id;while(parents.has(r))r=parents.get(r)!;while(id!==r){const p=parents.get(id)!;parents.set(id,r);id=p;}return r;};
+    // Interval-graph spanning forest: process by left endpoint and keep the
+    // interval with the furthest right endpoint. A gap starts a new component.
+    // An unselected (whole-net) endpoint overlaps every interval.
+    const ordered=[...endpoints].sort((a,b)=>(a.range?.[0]??-Infinity)-(b.range?.[0]??-Infinity)||Number(drives(b))-Number(drives(a)));
     const result:[Endpoint,Endpoint][]=[];
-    // Different slices are only paired when overlapping. The renderer keeps their routing trees separate.
-    for(let i=0;i<ordered.length;i++)for(let j=i+1;j<ordered.length;j++){
-        const a=ordered[i],b=ordered[j];if(!rangesOverlap(a,b))continue;
-        const ar=root(a.port),br=root(b.port);if(ar!==br){parents.set(br,ar);result.push([a,b]);if(result.length===ordered.length-1)return result;}
+    let frontier=ordered[0],high=frontier.range?.[1]??Infinity;
+    for(const e of ordered.slice(1)){
+        const lo=e.range?.[0]??-Infinity,hi=e.range?.[1]??Infinity;
+        if(lo<=high){if(frontier.port!==e.port)result.push(drives(e)&&!drives(frontier)?[e,frontier]:[frontier,e]);}
+        else {frontier=e;high=hi;continue;}
+        if(hi>high){frontier=e;high=hi;}
     }
     return result;
 }

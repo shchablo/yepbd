@@ -22,6 +22,18 @@ export function freePosition(requested:Point,size:{w:number;h:number},occupied:R
     const candidates=occupied.flatMap(r=>[{x:r.x+r.w+4,y:requested.y},{x:r.x-size.w-4,y:requested.y},{x:requested.x,y:r.y+r.h+4},{x:requested.x,y:r.y-size.h-4}]).sort((a,b)=>distance(a,requested)-distance(b,requested)||a.y-b.y||a.x-b.x);
     return candidates.find(p=>place(p,size,occupied))??{x:requested.x,y:occupied.reduce((y,r)=>Math.max(y,r.y+r.h+4),requested.y)};
 }
+/** Exact inversion count for straight edges between two ordered layers.
+ * Equal source or target positions do not count as crossings. O(E log E).
+ */
+export function layerCrossings(edges:ReadonlyArray<readonly [number,number]>):number{
+    const ordered=[...edges].sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    const targets=[...new Set(ordered.map(e=>e[1]))].sort((a,b)=>a-b),index=new Map(targets.map((v,i)=>[v,i+1]));
+    const tree=new Float64Array(targets.length+1);let seen=0,total=0;
+    for(const [,target] of ordered){const k=index.get(target)!;let prefix=0;
+        for(let i=k;i>0;i-=i&-i)prefix+=tree[i];total+=seen-prefix;
+        for(let i=k;i<tree.length;i+=i&-i)tree[i]++;seen++;}
+    return total;
+}
 /** Deterministic flow layers; feedback edges are ignored only for placement. */
 export function automaticPositions(design:Design,nodes:Node[],layout:Layout,sizes:Map<string,{w:number;h:number}>):Map<string,Point>{
     const ids=new Set(nodes.map(n=>n.id)),byId=new Map(nodes.map(n=>[n.id,n])),ports=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const))),next=new Map<string,Set<string>>(),incoming=new Map(nodes.map(n=>[n.id,0])),rank=new Map(nodes.map(n=>[n.id,0]));
@@ -41,23 +53,30 @@ export function automaticPositions(design:Design,nodes:Node[],layout:Layout,size
         for(const target of next.get(id)??[]){if(!remaining.has(target))continue;rank.set(target,Math.min(30,Math.max(rank.get(target)??0,(rank.get(id)??0)+1)));incoming.set(target,incoming.get(target)!-1);if(!incoming.get(target))queue.push(target);}
     }
     const columns=new Map<number,Node[]>();for(const n of nodes){const r=rank.get(n.id)??0,col=columns.get(r)??[];col.push(n);columns.set(r,col);}
-    const predecessors=new Map<string,string[]>(), successors=new Map<string,string[]>();
-    for(const [a,targets] of next)for(const b of targets){(predecessors.get(b)??predecessors.set(b,[]).get(b)!).push(a);(successors.get(a)??successors.set(a,[]).get(a)!).push(b);}
+    const predecessors=new Map<string,string[]>(),successors=new Map<string,string[]>(),edges:[string,string][]=[];
+    for(const [a,targets] of next)for(const b of targets){(predecessors.get(b)??predecessors.set(b,[]).get(b)!).push(a);(successors.get(a)??successors.set(a,[]).get(a)!).push(b);edges.push([a,b]);}
     const ordered=[...columns].sort(([a],[b])=>a-b);
-    const bary=(ids:string[]|undefined,index:Map<string,number>,fallback:number)=>{const values=(ids??[]).flatMap(id=>index.has(id)?[index.get(id)!]:[]);return values.length?values.reduce((a,b)=>a+b,0)/values.length:fallback;};
-    for(let i=0;i<ordered.length;i++){
-        const col=ordered[i][1];
-        const base=new Map(col.map((n,j)=>[n.id,j] as const));
-        if(i>0){
-            const prevIndex=new Map(ordered[i-1][1].map((n,j)=>[n.id,j] as const));
-            col.sort((a,b)=>{const da=bary(predecessors.get(a.id),prevIndex,base.get(a.id)??0), db=bary(predecessors.get(b.id),prevIndex,base.get(b.id)??0);return da-db || (base.get(a.id)??0)-(base.get(b.id)??0) || a.name.localeCompare(b.name);});
-        }
-        const stable=new Map(col.map((n,j)=>[n.id,j] as const));
-        if(i+1<ordered.length){
-            const nextIndex=new Map(ordered[i+1][1].map((n,j)=>[n.id,j] as const));
-            col.sort((a,b)=>{const da=bary(successors.get(a.id),nextIndex,stable.get(a.id)??0), db=bary(successors.get(b.id),nextIndex,stable.get(b.id)??0);return da-db || (stable.get(a.id)??0)-(stable.get(b.id)??0) || a.name.localeCompare(b.name);});
-        }
+    const score=()=>{const order=new Map(ordered.flatMap(([r,col])=>col.map((n,i)=>[n.id,{r,i}] as const))),groups=new Map<string,[number,number][]>();
+        for(const [a,b] of edges){let u=order.get(a)!,v=order.get(b)!;if(u.r===v.r)continue;if(u.r>v.r)[u,v]=[v,u];const k=`${u.r},${v.r}`,list=groups.get(k)??[];list.push([u.i,v.i]);groups.set(k,list);}
+        let crossings=0;for(const list of groups.values())crossings+=layerCrossings(list);return crossings;};
+    const reorder=(i:number,forward:boolean)=>{
+        const col=ordered[i][1],neighbors=new Map(ordered[i+(forward?-1:1)][1].map((n,j)=>[n.id,j] as const));
+        const scores=new Map(col.map((n,j)=>{let sum=0,count=0;for(const id of (forward?predecessors:successors).get(n.id)??[]){const v=neighbors.get(id);if(v!==undefined){sum+=v;count++;}}return [n.id,count?sum/count:j] as const;}));
+        col.sort((a,b)=>scores.get(a.id)!-scores.get(b.id)!);
+    };
+    const initial=ordered.map(([,col])=>[...col]),initialScore=score();
+    // Retain the previous two-sided ordering as a candidate, including ties.
+    for(let i=0;i<ordered.length;i++){if(i>0)reorder(i,true);if(i+1<ordered.length)reorder(i,false);}
+    let best=ordered.map(([,col])=>[...col]),bestScore=score();
+    if(initialScore<bestScore){best=initial;bestScore=initialScore;}
+    // Alternating barycentric sweeps (Sugiyama family). Keep only a layout
+    // that improves the exact layer-pair crossing count; no global-optimality claim.
+    for(let pass=0;pass<6&&bestScore>0;pass++){
+        const forward=pass%2===0;
+        for(let i=forward?1:ordered.length-2;forward?i<ordered.length:i>=0;i+=forward?1:-1)reorder(i,forward);
+        const value=score();if(value<bestScore){bestScore=value;best=ordered.map(([,col])=>[...col]);}
     }
+    for(let i=0;i<ordered.length;i++)ordered[i][1]=best[i];
     const out=new Map<string,Point>();let x=0;for(const [,col] of ordered){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+4;maxW=Math.max(maxW,size.w);}x+=maxW+8;}return out;
 }
 const directions=[{x:1,y:0},{x:0,y:1},{x:-1,y:0},{x:0,y:-1}];
@@ -67,10 +86,16 @@ const axis=(d:number)=>d%2;
 const edgeKey=(a:Point,b:Point)=>a.x<b.x||a.x===b.x&&a.y<b.y?`${key(a)}:${key(b)}`:`${key(b)}:${key(a)}`;
 interface Occupant { group:string; edges:number; }
 interface Item {p:Point; dir:number; cost:number; score:number; id:string; previous?:Item;}
-class Heap {private items:Item[]=[];get length(){return this.items.length;}push(v:Item){let i=this.items.length;this.items.push(v);while(i){const p=(i-1)>>1;if(this.items[p].score<=v.score)break;this.items[i]=this.items[p];i=p;}this.items[i]=v;}pop(){const v=this.items[0],last=this.items.pop()!;if(this.items.length){let i=0;while(i*2+1<this.items.length){let c=i*2+1;if(c+1<this.items.length&&this.items[c+1].score<this.items[c].score)c++;if(this.items[c].score>=last.score)break;this.items[i]=this.items[c];i=c;}this.items[i]=last;}return v;}}
+const less=(a:Item,b:Item)=>a.score<b.score||a.score===b.score&&a.cost>b.cost;
+class Heap {private items:Item[]=[];get length(){return this.items.length;}push(v:Item){let i=this.items.length;this.items.push(v);while(i){const p=(i-1)>>1;if(!less(v,this.items[p]))break;this.items[i]=this.items[p];i=p;}this.items[i]=v;}pop(){const v=this.items[0],last=this.items.pop()!;if(this.items.length){let i=0;while(i*2+1<this.items.length){let c=i*2+1;if(c+1<this.items.length&&less(this.items[c+1],this.items[c]))c++;if(!less(this.items[c],last))break;this.items[i]=this.items[c];i=c;}this.items[i]=last;}return v;}}
 /** Sparse, bounded unit-grid search. Occupancy is derived, never persisted. */
 export class GridRouter {
     private blockedCache=new Map<string,boolean>();
+    // Bounded uniform spatial index: exact rectangle membership, with a fallback
+    // for very large rectangles to avoid allocating a dense workspace grid.
+    private tiles=new Map<string,Rect[]>();
+    private large:Rect[]=[];
+    private components=new Map<string,{root:string;points:Point[];parents:Map<string,Point|undefined>}>();
     private edges=new Map<string,string>();
     private vertices=new Map<string,Occupant[]>();
     private anchorCells:Set<string>;
@@ -78,46 +103,61 @@ export class GridRouter {
     private trees=new Map<string,Map<string,Map<string,Point>>>();
     private leads=new Map<string,string>();
     private budget:number;
-    constructor(private readonly bodies:Rect[],anchors:Anchor[]=[],budget=400000){this.anchorCells=new Set(anchors.map(key));this.leadCells=new Set(anchors.map(a=>key(lead(a))));this.budget=budget;}
-    private blocked(p:Point){const k=key(p),cached=this.blockedCache.get(k);if(cached!==undefined)return cached;const value=this.bodies.some(r=>inside(p,r));this.blockedCache.set(k,value);return value;}
-    private occupants(p:Point,group:string){return (this.vertices.get(key(p))??[]).filter(o=>o.group!==group);}
-    private canCross(p:Point,dir:number,group:string){const opposite=axis(dir)===0?10:5;return this.occupants(p,group).every(o=>o.edges===opposite);}
-    private search(a:Point,b:Point,group:string,limit:number,startDir=4,endDir=4,shared=new Set<string>(),join?:Set<string>):Point[]|undefined{
+    constructor(private readonly bodies:Rect[],anchors:Anchor[]=[],budget=400000){this.anchorCells=new Set(anchors.map(key));this.leadCells=new Set(anchors.map(a=>key(lead(a))));this.budget=budget;
+        for(const r of bodies){const x0=Math.floor(r.x/16),x1=Math.floor((r.x+r.w)/16),y0=Math.floor(r.y/16),y1=Math.floor((r.y+r.h)/16);
+            if((x1-x0+1)*(y1-y0+1)>256){this.large.push(r);continue;}
+            for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++){const k=`${x},${y}`,bucket=this.tiles.get(k)??[];bucket.push(r);this.tiles.set(k,bucket);}}
+    }
+    private blocked(p:Point){const k=key(p),cached=this.blockedCache.get(k);if(cached!==undefined)return cached;const value=(this.tiles.get(`${Math.floor(p.x/16)},${Math.floor(p.y/16)}`)??[]).some(r=>inside(p,r))||this.large.some(r=>inside(p,r));this.blockedCache.set(k,value);return value;}
+    private occupied(p:Point,group:string){return this.vertices.get(key(p))?.some(o=>o.group!==group)??false;}
+    private canCross(p:Point,dir:number,group:string){const opposite=axis(dir)===0?10:5;return this.vertices.get(key(p))?.every(o=>o.group===group||o.edges===opposite)??true;}
+    private search(a:Point,b:Point,group:string,limit:number,startDir=4,endDir=4,shared=new Set<string>(),branchOnly=false):Point[]|undefined{
         if(this.blocked(a)||this.blocked(b)||!gridPoint(a)||!gridPoint(b))return;
         const margin=limit, bounds={left:Math.min(a.x,b.x)-margin,right:Math.max(a.x,b.x)+margin,top:Math.min(a.y,b.y)-margin,bottom:Math.max(a.y,b.y)+margin};
         const id=(p:Point,dir:number)=>`${key(p)},${dir}`;
-        const step=!join&&this.trees.has(group)?1:4;const first:Item={p:a,dir:startDir,cost:0,score:distance(a,b)*step,id:id(a,startDir)};
+        const tree=this.trees.get(group),step=tree&&!branchOnly?1:4;const first:Item={p:a,dir:startDir,cost:0,score:distance(a,b)*step,id:id(a,startDir)};
         const heap=new Heap(),costs=new Map([[first.id,0]]);heap.push(first);let iterations=0;
         while(heap.length&&iterations++<20000&&this.budget-->0){const item=heap.pop();if(costs.get(item.id)!==item.cost)continue;
-            if(join?.has(key(item.p))&&!this.occupants(item.p,group).length||equal(item.p,b)&&(shared.has(key(b))||!this.occupants(b,group).length||endDir<4&&axis(item.dir)===axis(endDir)&&this.canCross(b,endDir,group))){const out:Point[]=[];let cursor:Item|undefined=item;while(cursor){out.push(cursor.p);cursor=cursor.previous;}return out.reverse();}
+            if(equal(item.p,b)&&(shared.has(key(b))||!this.occupied(b,group)||endDir<4&&axis(item.dir)===axis(endDir)&&this.canCross(b,endDir,group))){const out:Point[]=[];let cursor:Item|undefined=item;while(cursor){out.push(cursor.p);cursor=cursor.previous;}return out.reverse();}
             for(const [dir,delta] of directions.entries()){
                 if(item.dir<4&&(item.dir+2)%4===dir)continue;
                 const p={x:item.p.x+delta.x,y:item.p.y+delta.y};if(p.x<bounds.left||p.x>bounds.right||p.y<bounds.top||p.y>bounds.bottom||this.blocked(p)||(this.anchorCells.has(key(p))||this.leadCells.has(key(p)))&&!equal(p,b))continue;
-                const occupant=this.edges.get(edgeKey(item.p,p));if(occupant!==undefined&&occupant!==group)continue;
+                const occupant=this.edges.get(edgeKey(item.p,p));if(occupant!==undefined&&(occupant!==group||branchOnly)||branchOnly&&tree?.has(key(p))&&!equal(p,b))continue;
                 // Other nets may only cross at perpendicular straight-through vertices, never touch a bend or junction.
-                if(!shared.has(key(item.p))&&this.occupants(item.p,group).length&&(item.dir!==dir||!this.canCross(item.p,dir,group)))continue;
+                if(!shared.has(key(item.p))&&this.occupied(item.p,group)&&(item.dir!==dir||!this.canCross(item.p,dir,group)))continue;
                 if(!shared.has(key(p))&&!this.canCross(p,dir,group))continue;
-                const crossing=this.occupants(p,group).length>0;
-                const cost=item.cost+(occupant===group?1:4)+(item.dir<4&&axis(item.dir)!==axis(dir)?8:0)+(crossing?20:0),k=id(p,dir);
+                if(equal(p,b)&&endDir<4&&(dir+2)%4===endDir)continue;
+                const crossing=this.occupied(p,group);
+                const cost=item.cost+(occupant===group?1:4)+(item.dir<4&&axis(item.dir)!==axis(dir)?8:0)+(crossing?20:0)+(equal(p,b)&&endDir<4&&axis(dir)!==axis(endDir)?8:0),k=id(p,dir);
                 if(cost>=(costs.get(k)??Infinity))continue;costs.set(k,cost);heap.push({p,dir,cost,score:cost+distance(p,b)*step,id:k,previous:item});
             }
         }return;
     }
-    private reserve(points:Point[],group:string){const tree=this.trees.get(group)??new Map<string,Map<string,Point>>();this.trees.set(group,tree);for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i];if(equal(a,b))continue;const dir=directions.findIndex(d=>d.x===b.x-a.x&&d.y===b.y-a.y);if(dir<0)throw Error('Non-unit route');this.edges.set(edgeKey(a,b),group);for(const [p,q]of [[a,b],[b,a]]){const neighbors=tree.get(key(p))??new Map<string,Point>();neighbors.set(key(q),q);tree.set(key(p),neighbors);}for(const [p,d] of [[a,dir],[b,(dir+2)%4]] as const){const k=key(p),v=this.vertices.get(k)??[];const o=v.find(o=>o.group===group);if(o)o.edges|=1<<d;else v.push({group,edges:1<<d});this.vertices.set(k,v);}}}
+    private reserve(points:Point[],group:string){const tree=this.trees.get(group)??new Map<string,Map<string,Point>>();this.trees.set(group,tree);for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i];if(equal(a,b))continue;const dir=directions.findIndex(d=>d.x===b.x-a.x&&d.y===b.y-a.y);if(dir<0)throw Error('Non-unit route');const edge=edgeKey(a,b);if(this.edges.get(edge)===group&&tree.get(key(a))?.has(key(b)))continue;this.edges.set(edge,group);for(const [p,q]of [[a,b],[b,a]]){const neighbors=tree.get(key(p))??new Map<string,Point>();neighbors.set(key(q),q);tree.set(key(p),neighbors);}for(const [p,d] of [[a,dir],[b,(dir+2)%4]] as const){const k=key(p),v=this.vertices.get(k)??[];const o=v.find(o=>o.group===group);if(o)o.edges|=1<<d;else v.push({group,edges:1<<d});this.vertices.set(k,v);}}
+        const c=this.components.get(group);if(c){const added:Point[]=[];for(const p of points)if(c.parents.has(key(p)))for(const q of tree.get(key(p))?.values()??[])if(!c.parents.has(key(q))){c.parents.set(key(q),p);added.push(q);}
+            for(let i=0;i<added.length;i++)for(const q of tree.get(key(added[i]))?.values()??[])if(!c.parents.has(key(q))){c.parents.set(key(q),added[i]);added.push(q);}
+            for(const q of added)c.points.push(q);
+        }
+    }
     private branch(a:Anchor,b:Anchor,group:string,shared:Set<string>):Point[]|undefined{
         const tree=this.trees.get(group);if(!tree?.has(key(a)))return;
         // Reuse the connected component of the requested source, not a disjoint bus slice.
-        const queue:Point[]=[a],parents=new Map<string,Point|undefined>([[key(a),undefined]]);
-        for(let i=0;i<queue.length;i++)for(const p of tree.get(key(queue[i]))?.values()??[]){if(!parents.has(key(p))){parents.set(key(p),queue[i]);queue.push(p);}}
+        let c=this.components.get(group);
+        if(!c||c.root!==key(a)){const queue:Point[]=[a],parents=new Map<string,Point|undefined>([[key(a),undefined]]);
+            for(let i=0;i<queue.length;i++)for(const p of tree.get(key(queue[i]))?.values()??[]){if(!parents.has(key(p))){parents.set(key(p),queue[i]);queue.push(p);}}
+            c={root:key(a),points:queue,parents};this.components.set(group,c);}
+        const {points:queue,parents}=c;
         const fromRoot=(p:Point)=>{const path:Point[]=[];let cursor:Point|undefined=p;while(cursor){path.push(cursor);cursor=parents.get(key(cursor));}return path.reverse();};
         if(parents.has(key(b)))return fromRoot(b);
         const entry=lead(b),dir=outward(b);
-        const candidates=queue.filter(p=>!this.anchorCells.has(key(p))&&!this.leadCells.has(key(p))&&!this.occupants(p,group).length).sort((x,y)=>distance(x,entry)-distance(y,entry)||x.y-y.y||x.x-y.x);
-        const join=new Set(candidates.map(key));
-        // A* can terminate at the first compatible tree vertex it reaches. This avoids
-        // routing every fan-out branch all the way from the original driver.
+        const candidates:Point[]=[];
+        const compare=(x:Point,y:Point)=>distance(x,entry)-distance(y,entry)||x.y-y.y||x.x-y.x;
+        for(const p of queue){const k=key(p);if(this.anchorCells.has(k)||this.leadCells.has(k)||this.occupied(p,group))continue;
+            if(candidates.length<4||compare(p,candidates.at(-1)!)<0){candidates.push(p);candidates.sort(compare);if(candidates.length>4)candidates.pop();}}
+        // Select a small set of nearby tree vertices; each A* is a single-goal search.
+        // The global choice of a Steiner-like tree remains heuristic.
         for(const target of candidates.slice(0,4)){
-            const branch=this.search(entry,target,group,12,dir,4,shared,join)??this.search(entry,target,group,40,dir,4,shared,join);
+            const branch=this.search(entry,target,group,12,dir,4,shared,true)??this.search(entry,target,group,40,dir,4,shared,true);
             if(branch)return [...fromRoot(branch.at(-1)!),...branch.reverse().slice(1),{x:b.x,y:b.y}];
         }return;
     }
@@ -132,7 +172,7 @@ export class GridRouter {
         for(const [p,q] of [[a,first],[b,last]]){
             const lead=this.leads.get(key(p)),used=this.edges.get(edgeKey(p,q));
             if(lead===net){shared.add(key(q));continue;}
-            if(used!==undefined&&used!==group||this.occupants(p,group).length)return;
+            if(used!==undefined&&used!==group||this.occupied(p,group))return;
         }
         if(!shared.has(key(first))&&!this.canCross(first,startDir,group)||!shared.has(key(last))&&!this.canCross(last,endDir,group))return;
         let points=this.branch(a,b,group,shared);
@@ -140,7 +180,9 @@ export class GridRouter {
         if(!points){const middle=this.search(first,last,group,12,startDir,endDir,shared)??this.search(first,last,group,40,startDir,endDir,shared);if(!middle)return;points=[{x:a.x,y:a.y},...middle,{x:b.x,y:b.y}];}
         // A terminal approach cannot double back along the final stub.
         if(points.length>=3&&equal(points.at(-3)!,b))return;
-        if(!pathClear(points,this.bodies))return;this.reserve(points,group);for(const p of [a,b])this.leads.set(key(p),net);return simplify(points);
+        // Collinear compression preserves the exact geometric union; validate long
+        // segments once instead of testing every unit edge against every body.
+        const compact=simplify(points);if(!pathClear(compact,this.bodies))return;this.reserve(points,group);for(const p of [a,b])this.leads.set(key(p),net);return compact;
     }
     between(a:Point,b:Point,group='test'):Point[]|undefined{const p=this.search(a,b,group,12)??this.search(a,b,group,40);if(!p)return;this.reserve(p,group);return simplify(p);}
 }

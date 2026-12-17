@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.0 — measured graph and routing optimization
+
+- Replace quadratic mixed-range pair enumeration with a sorted interval spanning forest; retain the linear same-range fan-out path and independent routing buckets.
+- Aggregate visual direction evidence by net rather than scanning fan-out for each endpoint; preserve unknown electrical roles.
+- Count layer-pair crossings exactly with a Fenwick tree and retain the best deterministic barycentric sweep, including the former ordering as a candidate.
+- Use single-target A* for each candidate tree attachment, with admissible Manhattan lower bounds and explicit terminal approach costs. Cache rooted components and use a sparse tile index; validate the simplified, geometrically identical route against all bodies.
+- Reuse the visible pair projection during dragging; avoid quadratic instance-list selection scans. No UI, state format, parser or runtime dependency changes.
+- Add randomized comparison tests against brute-force interval graphs, inversion counting and independent Dijkstra, plus large fan-out, disconnected routing tree and obstacle-index tests. Benchmark medians and limits are documented in README.
+- 115 core tests, strict core/webview compilation and Chromium export smoke checks pass locally. Official Extension Host/VSIX and desktop integration remain CI checks; npm registry access and the required development types were unavailable locally.
+
 ## 1.6.1 — editable draw.io export
 
 - Parameters are collapsed by default; signal sections remain expanded. Explicit stored overrides still apply.

@@ -1,39 +1,70 @@
 # YepBD — SystemVerilog Block Design
 
-A small offline VS Code extension for exploring existing RTL. SystemVerilog is the source of truth. Diagram operations never edit it. TypeScript, native SVG, zero third-party runtime dependencies.
+**See your RTL. Follow your signals. Understand your design.**
 
-## Install
+YepBD turns existing SystemVerilog into interactive block diagrams directly in Visual Studio Code. Explore module hierarchy, trace connections and spot structural issues without leaving your editor.
 
-Push version **1.6.1** to the GitHub repository's default branch. The **Build and release** workflow checks the project and publishes a new Release if every job succeeds and that version is not yet published. Download `yepbd-1.6.1.vsix` from Releases and use **Extensions → … → Install from VSIX…** in desktop VS Code 1.90 or later. No Marketplace account is necessary.
+Works offline, keeps your RTL untouched and remembers your view automatically. No extra layout files in your project.
 
-When upgrading the source repository, remove obsolete files that were tracked by 1.1.0: `schemas/layout.schema.json`, `media/layout.svg`, and `tmp/yepbd/examples/design.yepbd`. An overlay upload does not delete old files. Existing user-project layout files are separate and must not be deleted before migration.
+## Installation
 
-## Use
+Requires desktop Visual Studio Code 1.90 or later.
 
-Open an `.sv` file and choose **YepBD: Open Block Design** from the editor context menu or **Open With… → YepBD Block Design**. Try `examples/design.sv`, `examples/hierarchy/top.sv`, and `examples/generate/top.sv` in a trusted workspace.
+1. Download the latest `.vsix` file from the **Releases** section of this repository.
+2. In VS Code, open **Extensions → … → Install from VSIX…**.
+3. Select the downloaded file.
 
-- Drag blocks on the fixed 16-logical-pixel grid. Ctrl/Cmd-click selects multiple blocks. Arrow keys move the selected blocks one grid cell at a time (collision-checked); scroll to zoom, drag the canvas or use the middle button to pan. F fits the view. Ctrl/Cmd-Z undoes visual edits, Ctrl/Cmd-Y or Ctrl/Cmd-Shift-Z redoes them. Escape clears selection/focus.
-- Right-click an instance for **Go to Instance**, **Go to Definition**, **Open Block Design**, **Focus**, and alignment when applicable. Double-click a resolved instance to open its own diagram (including another source file). Back returns to the parent. Right-click a port for **Highlight Signal** or **Go to Binding** (or **Go to Port Source** for a reference anchor). **Reveal in Block Design** in the text editor highlights the matching object, including all generated instances sharing the declaration in an already open diagram, without opening another tab or moving its viewport. If no diagram is open, it asks you to open one explicitly. Child diagrams show source definitions, not fully elaborated per-instance parameter contexts.
-- Inputs are left, outputs right, bidirectional and indeterminate ports are bottom. This applies to interface bindings, ordinary unresolved logic signals and other ports. The visual-side heuristic uses real connected port directions and explicit naming conventions, including consistent evidence on the other end of an object reference. Contradictory or missing evidence stays neutral; port order and unrelated ports are no longer used as fallback guesses. Hover a port to see the reason. No heuristic changes electrical roles or turns a dashed reference into a confirmed net. Interface members appear as individual signals. Parameters are collapsed by default; all signal sections are expanded unless explicitly collapsed. Click Parameters or a signal section heading to expand/collapse labels, including the bottom section. Parameters are read-only and show evaluated values where supported or the original expression otherwise. Collapsed signals retain independent port anchors; bottom pins leave the block vertically on the same integer grid.
-- The resizable bottom inventory switches between Signals and Instances. Select an entry to highlight the corresponding net, port or block. Search and mask filters apply in Signals mode; only signals and signal groups can be masked. Instances cannot be masked. Unmask from the inventory. Focus is temporary.
-- Right-click the background for Fit, Auto Layout, Reset View State, Undo/Redo, Refresh, Export SVG and Export draw.io. Auto Layout removes manual position overrides. No manual wire routing or diagram-specific Ctrl+S is needed. Export creates a local `.svg` or `.drawio` only when explicitly selected. The native draw.io XML has named Blocks and Connections layers, editable grouped labels and port terminals, connected edges and shared junctions. It reflects the current masks, expanded labels and routed geometry with a neutral light palette; incomplete analysis or unavailable routes are noted in the diagram name. Subsequent edits in draw.io do not affect RTL or YepBD.
+## Getting started
 
-The grid applies to block positions, dimensions, port anchors, and orthogonal routes. The router uses bounded unit-grid search, obstacles, occupancy, and reusable compatible-net routing trees. Solid lines represent supported electrical connectivity, dashed lines represent uncertainty or source references. Bus lines are thicker. A crossing without a junction dot is not an electrical connection. If no safe route is found within the search budget, the semantic net remains in the inventory and a status message is shown. For large diagrams, wires may be temporarily hidden during dragging and recomputed at release rather than drawn through a moving block.
+Open a SystemVerilog (`.sv`) file, right-click in the editor and select **YepBD: Open Block Design**.
 
-## Automatic preferences — no layout files
+- **Explore:** double-click a resolved instance to open its internal diagram. Use **Back** to return.
+- **Navigate:** right-click a block or port to jump to its RTL declaration or binding. Use **Reveal in Block Design** from the text editor to highlight an object in an already open diagram.
+- **Trace:** select a signal to highlight its network, or use **Focus** on an instance to reduce distractions.
+- **Organize:** move blocks freely on the grid, or choose **Auto Layout** from the diagram's context menu. Connections update automatically.
+- **Filter:** use the bottom **Signals / Instances** panel to search, inspect and mask signals. Restore hidden signals with **Unmask**.
+- **Inspect:** click section headings to expand or collapse signals and parameters. Signals are expanded by default; parameters are collapsed.
 
-YepBD 1.6.1 does not create `.yepbd`, `.yepbd.json`, or `tmp/yepbd/` files. VS Code's `workspaceState` stores only manual grid positions, signal masks, non-default section collapse flags and viewport preferences, keyed by source URI and module. Empty source records are retained as migration markers. Computed positions, routes, sizes, RTL and connectivity are not saved. Changes are automatically saved on completed operations; viewport persistence is debounced. Undo/redo is a bounded in-memory history (40 visual operations per module). The same source's open views share the current module and layout; different sources use separate sessions. Preferences are workspace-local and do not travel with Git. Storage retains the most recent 200 source records (up to 200 modules per record), with a total serialized size budget of about 4 million characters.
+Try the [example design](examples/design.sv) to get familiar with the interface.
 
-On first use of a source, a trusted local workspace can import a previous central `tmp/yepbd/<relative source>.yepbd`, adjacent `.sv.yepbd.json` or adjacent `.yepbd`. Old pixel positions are rounded to the grid; stored positions are treated as manual overrides since the old format did not distinguish them. Old routes and instance masks are ignored; compatible signal masks and section overrides are imported. Originals are never overwritten or deleted. Once the source record has been stored, migration is not repeated while that record is retained. The separate `.yepbd` editor and schema have been removed. Open the `.sv` instead.
+## Reading the diagram
 
-## Analysis and limitations
+| Symbol | Meaning |
+| --- | --- |
+| Left ports | Inputs or likely inputs |
+| Right ports | Outputs or likely outputs |
+| Bottom ports | Bidirectional or undetermined direction |
+| Solid line | Resolved connection |
+| Dashed line | Uncertain connection or source reference |
+| Thick line | Bus |
+| Junction dot | Connected branches |
 
-Explicit configured sources/filelists take priority; otherwise bounded `.sv` discovery within the owning workspace is used. Unsaved open documents take precedence. Configure `yepbd.sources`, `yepbd.filelists`, `yepbd.defines`, `yepbd.exclude` when required. Include directories may be recorded, but include expansion is not fully implemented. No build scripts are executed. Untrusted workspaces analyze only the selected source and do not import legacy files or export diagrams.
+A crossing without a junction dot does not indicate a connection. Hover over a port or wire for details.
 
-Supports token-based ANSI and simple non-ANSI structural modules/interfaces, ordinary RTL attributes, common scalar and packed signals, basic integer parameters/localparams, simple modports, named/positional/implicit/wildcard bindings, multiple instances per statement, fixed bit/part selections, common continuous/procedural references, simple whole-signal concatenation/ternary input expressions as PL boundaries, `$clog2`, integer ternaries and package import statements. Known procedural control-flow and assertion boundaries can be skipped without swallowing later structural instances. Supported procedural assignments in generate blocks are analyzed with scoped names. Missing definitions remain visible with explicit source references and unknown directions, including whole-object bindings such as `.sig_vif(sig_vif)`. Explicit bindings to declared wires are retained even when a child definition or width/direction is missing. Such endpoints remain unknown and the net remains uncertain. A shared wire with no driver can still be drawn as a physical connection; the renderer never adds a driver. These bindings use the evidence-based visual-side heuristic, not a confirmed electrical output direction. Resolved interface ports still expand into member signals. Declared instance arrays are shown as objects; indexed member references are not full element elaboration. Static explicit and implicit generate-for, if/else and case constructs are expanded using supported integer constant expressions and the selected module definition’s default parameters. Nested scopes, generated local scalar/packed nets, localparams, genvar-dependent parameter overrides and fixed-width indexed part selects (`+:`/`-:`) are supported in the structural subset. Generated instances have stable scoped names such as `g_lane[0].u_lane` and navigate to their original declaration. Static hierarchical references to generated objects and declared members are supported. An unresolved condition/loop is not expanded into speculative instances; a bounded expansion (2048 work items, 2048 iterations per loop, 500000 substituted tokens) prevents runaway loops. Unsupported procedural statements are diagnosed when their boundaries can be identified. A source may use simple local decimal `define`/`undef`, `timescale`, `default_nettype none/wire`, and conditional directives whose symbols are explicitly known from local directives or configured defines. Unknown conditional symbols, unsupported expansions, and active includes exclude that source instead of guessing its content; macro state is per file, not a full compilation-unit preprocessor. Full elaboration, per-instance child parameter contexts, complex generate expressions, wildcard case variants, full preprocessing, full multidimensional/interface-array elaboration, output concatenations, bit mapping of complex expressions and package types/constants remain limitations. A compact Partial RTL analysis notice identifies incomplete results. Problems reports undriven consumed nets, open inputs, partial driver coverage and potential overlapping known drivers when analysis is sufficiently complete; these are structural findings, not simulation, formal verification or proof of a correct design. Unused/open/uncertain items remain in the inventory. Very dense or large designs may exceed the bounded router's search budget; move blocks, mask nonessential signals or use Auto Layout. No guarantee of an optimal or crossing-free net layout is made.
+## Shortcuts
 
-## Develop and verify
+| Action | Control |
+| --- | --- |
+| Move blocks | Drag or arrow keys |
+| Select multiple blocks | Ctrl / Cmd + click |
+| Pan | Drag the background or use the middle mouse button |
+| Zoom | Mouse wheel |
+| Fit to view | `F` |
+| Undo / Redo | Ctrl / Cmd + Z / Shift + Z |
+| Clear selection and focus | Esc |
 
-Node 22 and desktop VS Code are development requirements only. If the lockfile is absent, run `npm install --package-lock-only --ignore-scripts` once; then `npm ci`, `npm run lint`, `npm run build`, `npm test`, `npm run package`. CI generates a genuine lockfile if absent; retrieve it from the build artifact and commit it for reproducible subsequent builds. Direct development dependencies are pinned. F5 opens an Extension Development Host; the integration test is available in the launch configuration. After building, `node test/benchmark.cjs` measures the analyzer and grid routing separately.
+## Export
 
-Verification of this delivery: see CHANGELOG. Full official host type checking, VSIX packaging, actual desktop integration and GitHub Actions remain unverified locally because the official development dependencies and desktop VS Code are unavailable. The included CI must pass before publication.
+Right-click the diagram background and choose **Export SVG** or **Export draw.io**. SVG is useful for documentation; draw.io provides editable blocks, ports and connections in separate layers. Both exports reflect the current view and signal masks.
+
+## Good to know
+
+Open the project folder for better source discovery. If definitions are missing, check **Settings → YepBD** to specify source files, filelists or defines. Project-wide discovery and export require a trusted workspace.
+
+YepBD reports supported structural issues in the VS Code **Problems** panel. It is not a simulator or a full SystemVerilog compiler: complex constructs and unresolved definitions may produce partial diagrams. Uncertainty is indicated rather than silently treated as a verified connection. If a route cannot be drawn safely, try moving blocks or using **Auto Layout**.
+
+Your layout and display preferences are saved automatically in VS Code, locally to your workspace. Editing the diagram or an exported file never changes the RTL.
+
+## License
+
+[MIT](LICENSE)

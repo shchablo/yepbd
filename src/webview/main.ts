@@ -2,7 +2,7 @@ import { drawioDocument } from '../drawio.js';
 import type { DiagramBlock, DiagramLabel, DiagramNet, DiagramBranch } from '../drawio.js';
 import type { Design, Layout, Node, Point, Port, ToHost, ToView, Viewport } from '../model';
 import { emptyLayout, GRID, sectionKey, point, collapseDefault } from '../layout.js';
-import { instanceEntries, isMasked, maskKey, portSide, projectedHiddenPorts, signalEntries, visiblePairs } from '../display.js';
+import { instanceEntries, isMasked, maskKey, portSide, hiddenPorts, signalEntries, visiblePairs } from '../display.js';
 import type { ListEntry } from '../display.js';
 import { automaticPositions, freePosition, GridRouter, mergeSegments, overlaps } from '../geometry.js';
 import type { Anchor, Rect } from '../geometry.js';
@@ -16,6 +16,7 @@ function el<K extends keyof SVGElementTagNameMap>(tag:K,attrs:Record<string,stri
 let design:Design|undefined,layout:Layout=emptyLayout(),revision=0,stale=false,view:Viewport={x:20,y:20,zoom:1};
 const positions=new Map<string,Point>(),sizes=new Map<string,{w:number;h:number}>(),anchors=new Map<string,Anchor>(),nodeEls=new Map<string,SVGGElement>(),netEls=new Map<string,SVGGElement>();
 const exportLabels=new Map<string,DiagramLabel[]>();
+const routedPairs=new Map<string,ReturnType<typeof visiblePairs>>();
 let exportNets:DiagramNet[]=[];
 const selected=new Set<string>(),selectedSignals=new Set<string>(),closedList=new Set<string>();
 let fitNext=false;
@@ -49,8 +50,8 @@ function rows(n:Node):Row[]{
     return out;
 }
 function automatic(){return design?automaticPositions(design,shown(),layout,sizes):new Map<string,Point>();}
-function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimationFrame(frame);frame=0;}signals=signalEntries(design);instances=instanceEntries(design);hidden=projectedHiddenPorts(design,layout);world.replaceChildren();connections=el('g');blocks=el('g');world.append(connections,blocks);anchors.clear();nodeEls.clear();sizes.clear();netEls.clear();exportLabels.clear();svg.classList.toggle('stale',stale);
-    positions.clear();
+function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimationFrame(frame);frame=0;}signals=signalEntries(design);instances=instanceEntries(design);hidden=hiddenPorts(signals,layout);world.replaceChildren();connections=el('g');blocks=el('g');world.append(connections,blocks);anchors.clear();nodeEls.clear();sizes.clear();netEls.clear();exportLabels.clear();svg.classList.toggle('stale',stale);
+    positions.clear();routedPairs.clear();const visibleIds=new Set(shown().map(n=>n.id));for(const net of design.nets)if(!isMasked(layout,maskKey('net',net.id)))routedPairs.set(net.id,visiblePairs(net,visibleIds));
     for(const n of design.nodes)if(layout.positions[n.id])positions.set(n.id,{...layout.positions[n.id]});
     const geometry=shown().map(n=>{
         const rs=rows(n),left=rs.filter(r=>r.side==='left'),right=rs.filter(r=>r.side==='right'),bottom=rs.filter(r=>r.side==='bottom');
@@ -88,9 +89,9 @@ function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimation
 }
 function anchor(node:string,port:string):Anchor|undefined{const p=positions.get(node),a=anchors.get(port);return p&&a?{x:p.x+a.x,y:p.y+a.y,side:a.side}:undefined;}
 const pathData=(points:Point[])=>points.map((p,i)=>`${i?'L':'M'} ${p.x*GRID} ${p.y*GRID}`).join(' ');
-function drawConnections(){if(!design)return;connections.replaceChildren();netEls.clear();routeFailures=0;exportNets=[];const obstacles=bodies(),ids=new Set(nodeEls.keys());
+function drawConnections(){if(!design)return;connections.replaceChildren();netEls.clear();routeFailures=0;exportNets=[];const obstacles=bodies();
     const allAnchors=shown().flatMap(n=>n.ports.flatMap(p=>{const a=anchor(n.id,p.id);return a?[a]:[];}));const router=new GridRouter(obstacles,allAnchors);
-    for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;const pairs=visiblePairs(net,ids),group=el('g',{class:`net-group${net.uncertain||stale?' uncertain':''}`,'data-net':net.id});netEls.set(net.id,group);const paths=new Map<string,DiagramBranch[]>(),hits:SVGPathElement[]=[],key=maskKey('net',net.id),css=`net${net.uncertain||stale?' uncertain':''}${(net.width??1)>1?' bus':''}`;
+    for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;const pairs=routedPairs.get(net.id)??[],group=el('g',{class:`net-group${net.uncertain||stale?' uncertain':''}`,'data-net':net.id});netEls.set(net.id,group);const paths=new Map<string,DiagramBranch[]>(),hits:SVGPathElement[]=[],key=maskKey('net',net.id),css=`net${net.uncertain||stale?' uncertain':''}${(net.width??1)>1?' bus':''}`;
         for(const [a,b]of pairs){const start=anchor(a.node,a.port),end=anchor(b.node,b.port);if(!start||!end)continue;
             const rangeKey=JSON.stringify([a.range??null,b.range??null]);const points=router.route(start,end,JSON.stringify([net.id,rangeKey]),net.id);if(!points){routeFailures++;continue;}
             const bucket=paths.get(rangeKey)??[];bucket.push({source:a.port,target:b.port,points});paths.set(rangeKey,bucket);
@@ -102,7 +103,7 @@ function drawConnections(){if(!design)return;connections.replaceChildren();netEl
         group.append(...hits);if(group.childNodes.length){group.addEventListener('pointerenter',()=>group.classList.add('hover'));group.addEventListener('pointerleave',()=>group.classList.remove('hover'));connections.append(group);}
     }applySelection();updateStatus();
 }
-function applySelection(){const linked=new Set<string>(),focus=new Set<string>(focusNode?[focusNode]:[]);for(const net of design?.nets??[]){const chosen=selectedSignals.has(maskKey('net',net.id)),related=focusNode&&net.endpoints.some(e=>e.node===focusNode);if(chosen)for(const e of net.endpoints)linked.add(e.node);if(related)for(const e of net.endpoints)focus.add(e.node);const g=netEls.get(net.id);g?.classList.toggle('selected',chosen);g?.classList.toggle('dimmed',!!focusNode&&!related);}const picked=new Set(signals.filter(i=>selectedSignals.has(i.key)).flatMap(i=>i.ports));for(const[id,g]of nodeEls){for(const p of g.querySelectorAll<SVGElement>('[data-port]')){const active=picked.has(p.getAttribute('data-port')??'');p.classList.toggle('port-selected',active);if(active)linked.add(id);}g.classList.toggle('selected',selected.has(id));g.classList.toggle('linked',linked.has(id));g.classList.toggle('dimmed',!!focusNode&&!focus.has(id));}for(const row of $('items').querySelectorAll<HTMLButtonElement>('.list-row'))row.classList.toggle('selected',selectedSignals.has(row.dataset.key??'')||instances.some(i=>i.key===row.dataset.key&&i.node&&selected.has(i.node)));}
+function applySelection(){const linked=new Set<string>(),focus=new Set<string>(focusNode?[focusNode]:[]);for(const net of design?.nets??[]){const chosen=selectedSignals.has(maskKey('net',net.id)),related=focusNode&&net.endpoints.some(e=>e.node===focusNode);if(chosen)for(const e of net.endpoints)linked.add(e.node);if(related)for(const e of net.endpoints)focus.add(e.node);const g=netEls.get(net.id);g?.classList.toggle('selected',chosen);g?.classList.toggle('dimmed',!!focusNode&&!related);}const picked=new Set(signals.filter(i=>selectedSignals.has(i.key)).flatMap(i=>i.ports));for(const[id,g]of nodeEls){for(const p of g.querySelectorAll<SVGElement>('[data-port]')){const active=picked.has(p.getAttribute('data-port')??'');p.classList.toggle('port-selected',active);if(active)linked.add(id);}g.classList.toggle('selected',selected.has(id));g.classList.toggle('linked',linked.has(id));g.classList.toggle('dimmed',!!focusNode&&!focus.has(id));}const chosenInstances=new Set([...selected].map(id=>maskKey('instance',id)));for(const row of $('items').querySelectorAll<HTMLButtonElement>('.list-row'))row.classList.toggle('selected',selectedSignals.has(row.dataset.key??'')||chosenInstances.has(row.dataset.key??''));}
 function renderList(){const list=$('items');list.replaceChildren();const q=$<HTMLInputElement>('filter').value.toLowerCase(),filter=$<HTMLSelectElement>('mask-filter').value,source=$<HTMLSelectElement>('list-kind').value==='instances'?instances:signals,groups=new Map<string,ListEntry[]>();let count=0;
     $('mask-filter').hidden=source===instances;
     for(const item of source){const masked=isMasked(layout,item.key);if(source===signals&&(filter==='visible'&&masked||filter==='masked'&&!masked)||!`${item.group} ${item.name} ${item.detail}`.toLowerCase().includes(q))continue;const group=groups.get(item.group)??[];group.push(item);groups.set(item.group,group);count++;}

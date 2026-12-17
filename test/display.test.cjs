@@ -116,3 +116,7 @@ test('unresolved object member shared by known input and output stays on bottom'
  const d=run('module producer(output logic x); endmodule module consumer(input logic x); endmodule module top; missing obj(); producer p(obj.value); consumer c(obj.value); endmodule');
  const port=d.nodes.find(n=>n.name==='obj').ports.find(p=>p.name==='value');assert.equal(portSide(port),'bottom');assert.equal(port.direction,'unknown');
 });
+
+test('large unresolved fan-out aggregates evidence without changing electrical direction',()=>{
+ const {inferVirtualSides}=require('../dist/host/display');const nodes=Array.from({length:20001},(_,i)=>({id:String(i),ports:[{id:String(i),name:'ambiguous',direction:i===0?'output':'unknown'}]}));const net={endpoints:nodes.map((n,i)=>({node:n.id,port:n.id,role:i===0?'driver':'unknown'}))};inferVirtualSides(nodes,[net]);assert.ok(nodes.slice(1).every(n=>n.ports[0].direction==='unknown'&&n.ports[0].displaySide==='left'));assert.equal(nodes[0].ports[0].direction,'output');
+});

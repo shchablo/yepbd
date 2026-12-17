@@ -59,3 +59,45 @@ test('bottom ports support mixed-side fan-out with a reusable safe routing tree'
  const p=router.route(a,b,'n'),q=router.route(a,c,'n');assert.ok(p&&q);assert.ok(pathClear(p,boxes)&&pathClear(q,boxes));assert.equal(p[1].x,a.x);assert.equal(q[1].x,a.x);assert.equal(q.at(-2).x,c.x);assert.ok(q.at(-2).y>c.y);
 });
 test('blocked bottom lead is rejected, not routed through a lower block',()=>{assert.equal(route({x:3,y:7,side:2},{x:20,y:3,side:-1},[{x:0,y:8,w:6,h:6}]),undefined);});
+
+test('interval sweep yields a spanning forest exactly equivalent to the overlap graph',()=>{
+ let seed=123456;const random=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
+ for(let trial=0;trial<250;trial++){
+  const es=Array.from({length:1+random(40)},(_,i)=>{const a=random(50)-25;return {node:`n${i}`,port:`p${i}`,role:i%3===0?'driver':'consumer',range:random(17)===0?undefined:[a,a+random(7)]};});
+  const pairs=visiblePairs({endpoints:es},new Set(es.map(e=>e.node)));const overlaps=(a,b)=>!a.range||!b.range||a.range[0]<=b.range[1]&&b.range[0]<=a.range[1];
+  const components=edges=>{const parent=new Map(es.map(e=>[e.port,e.port]));const root=x=>{while(parent.get(x)!==x)x=parent.get(x);return x;};for(const[a,b]of edges)parent.set(root(a.port),root(b.port));return es.map(e=>es.map(f=>root(e.port)===root(f.port)));};
+  const all=es.flatMap((e,i)=>es.slice(i+1).filter(f=>overlaps(e,f)).map(f=>[e,f]));
+  assert.ok(pairs.every(([a,b])=>overlaps(a,b)&&a!==b));assert.deepEqual(components(pairs),components(all));
+  assert.equal(pairs.length,es.length-new Set(components(all).map(row=>JSON.stringify(row))).size);
+ }
+});
+test('disjoint slices scale without constructing a quadratic overlap graph',()=>{
+ const es=Array.from({length:20000},(_,i)=>({node:String(i),port:String(i),role:'consumer',range:[2*i,2*i]}));assert.equal(visiblePairs({endpoints:es},new Set(es.map(e=>e.node))).length,0);
+});
+test('Fenwick inversion count agrees with brute-force crossings including shared endpoints',()=>{
+ const {layerCrossings}=require('../dist/host/geometry');let seed=17;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return (seed>>>8)%n;};
+ for(let trial=0;trial<300;trial++){const edges=Array.from({length:rand(60)},()=>[rand(12),rand(12)]);let exact=0;for(let i=0;i<edges.length;i++)for(let j=i+1;j<edges.length;j++)if((edges[i][0]-edges[j][0])*(edges[i][1]-edges[j][1])<0)exact++;assert.equal(layerCrossings(edges),exact);}
+});
+test('crossing-aware layer ordering uncrosses reversed independent chains',()=>{
+ const {automaticPositions}=require('../dist/host/geometry');const d=run('module p(output logic a); endmodule module c(input logic a); endmodule module top; wire x,y,z; p a(x), b(y), c0(z); c t(z), s(y), r(x); endmodule');
+ const sizes=new Map(d.nodes.map(n=>[n.id,{w:8,h:6}]));const pos=automaticPositions(d,d.nodes,emptyLayout(),sizes);const y=name=>pos.get(d.nodes.find(n=>n.name===name).id).y;assert.equal(require('../dist/host/geometry').layerCrossings([[y('a'),y('r')],[y('b'),y('s')],[y('c0'),y('t')]]),0);
+});
+test('incremental routing tree handles disconnected components and later merges',()=>{
+ const router=new GridRouter([]);const a={x:0,y:0,side:1},b={x:20,y:0,side:-1},c={x:0,y:20,side:1},d={x:20,y:20,side:-1},e={x:30,y:10,side:-1};
+ for(const [u,v]of [[a,b],[c,d],[a,c],[a,e],[d,b]]){const path=router.route(u,v,'n');assert.ok(path);assert.ok(pathClear(path,[]));assert.deepEqual(path[0],p(u.x,u.y));assert.deepEqual(path.at(-1),p(v.x,v.y));}
+});
+test('spatial index handles negative coordinates and large rectangles without losing obstacles',()=>{
+ const boxes=[{x:-25,y:-18,w:8,h:8},{x:-2,y:-2,w:3,h:4},{x:200,y:200,w:1000,h:1000}];const r=new GridRouter(boxes);assert.equal(r.between(p(201,201),p(199,199)),undefined);const path=r.between(p(-30,-14),p(-12,-14));assert.ok(path&&pathClear(path,boxes));
+});
+
+test('single-goal A* matches independent Dijkstra cost on bounded obstacle grids',()=>{
+ let seed=812;const rnd=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return (seed>>>10)%n;};
+ const dirs=[[1,0],[0,1],[-1,0],[0,-1]],key=(x,y,d)=>`${x},${y},${d}`;
+ for(let trial=0;trial<80;trial++){
+  const a=p(0,0),b=p(8,5),boxes=Array.from({length:5},()=>({x:1+rnd(7),y:-1+rnd(7),w:rnd(3),h:rnd(3)})).filter(r=>![a,b].some(q=>q.x>=r.x&&q.x<=r.x+r.w&&q.y>=r.y&&q.y<=r.y+r.h));
+  const blocked=(x,y)=>boxes.some(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h);
+  const costs=new Map([[key(0,0,4),0]]),buckets=[[{x:0,y:0,d:4}]];let best=Infinity;
+  for(let cost=0;cost<buckets.length&&cost<best;cost++)for(const q of buckets[cost]??[]){if(costs.get(key(q.x,q.y,q.d))!==cost)continue;if(q.x===b.x&&q.y===b.y){best=cost;break;}for(let d=0;d<4;d++){if(q.d<4&&(q.d+2)%4===d)continue;const x=q.x+dirs[d][0],y=q.y+dirs[d][1];if(x<-12||x>20||y<-12||y>17||blocked(x,y))continue;const c=cost+4+(q.d<4&&q.d%2!==d%2?8:0),k=key(x,y,d);if(c>=(costs.get(k)??Infinity))continue;costs.set(k,c);(buckets[c]??=[]).push({x,y,d});}}
+  const route=routeBetween(a,b,boxes);if(best===Infinity){assert.equal(route,undefined);continue;}assert.ok(route&&pathClear(route,boxes));const cost=route.slice(1).reduce((sum,q,i)=>sum+4*(Math.abs(q.x-route[i].x)+Math.abs(q.y-route[i].y))+(i?8:0),0);assert.equal(cost,best);
+ }
+});
