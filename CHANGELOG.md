@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.6.1 — editable draw.io export
+
+- Parameters are collapsed by default; signal sections remain expanded. Explicit stored overrides still apply.
+- Export draw.io as native editable mxGraph cells on named Blocks and Connections layers, with child labels and port terminals, exact routed waypoints, shared trunks and junctions. Preserve masks, independent ranges, neutral bottom pins and uncertain styling.
+- Fix auto-layout barycenter fallback for nodes with no neighbors in the adjacent column.
+- 107 core tests pass; strict core/webview compilation and Chromium smoke tests with a mocked VS Code bridge pass. The exported XML was parsed and its eight network geometries compared to the SVG, including shared paths. Masking, bottom terminals, explicit parameter expansion and SVG export were checked. Opening the file in diagrams.net and official desktop VS Code/VSIX integration remain unverified locally.
+
+## 1.6.0
+
+- Default view is fully expanded: parameters and all signal sections open by default.
+- Improved deterministic auto-layout ordering to reduce wire crossings within placement columns.
+- Added Export draw.io command for `.drawio` structural export.
+
 ## 1.5.0 — neutral bottom ports
 
 - Keep declared inputs on the left and outputs on the right. Use the bottom edge for bidirectional ports and unknown interface or logic directions when visual evidence is missing or contradictory. Remove arbitrary and block-balance fallback guesses. Preserve semantic directions, endpoint roles and uncertain connections.

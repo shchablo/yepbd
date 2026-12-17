@@ -11,6 +11,7 @@
     "src/filelist.ts",
     "src/display.ts",
     "src/geometry.ts",
-    "src/paths.ts"
+    "src/paths.ts",
+    "src/drawio.ts"
   ]
 }

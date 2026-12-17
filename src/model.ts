@@ -164,5 +164,8 @@ export type ToHost = {
 } | {
     type: 'masks'; revision: number; keys: string[]; masked: boolean;
 } | {
-    type: 'export'; revision: number; svg: string;
+    type: 'export';
+    revision: number;
+    format: 'svg' | 'drawio';
+    content: string;
 };

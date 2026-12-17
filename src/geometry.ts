@@ -41,7 +41,24 @@ export function automaticPositions(design:Design,nodes:Node[],layout:Layout,size
         for(const target of next.get(id)??[]){if(!remaining.has(target))continue;rank.set(target,Math.min(30,Math.max(rank.get(target)??0,(rank.get(id)??0)+1)));incoming.set(target,incoming.get(target)!-1);if(!incoming.get(target))queue.push(target);}
     }
     const columns=new Map<number,Node[]>();for(const n of nodes){const r=rank.get(n.id)??0,col=columns.get(r)??[];col.push(n);columns.set(r,col);}
-    const out=new Map<string,Point>();let x=0;for(const [,col] of [...columns].sort(([a],[b])=>a-b)){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+4;maxW=Math.max(maxW,size.w);}x+=maxW+8;}return out;
+    const predecessors=new Map<string,string[]>(), successors=new Map<string,string[]>();
+    for(const [a,targets] of next)for(const b of targets){(predecessors.get(b)??predecessors.set(b,[]).get(b)!).push(a);(successors.get(a)??successors.set(a,[]).get(a)!).push(b);}
+    const ordered=[...columns].sort(([a],[b])=>a-b);
+    const bary=(ids:string[]|undefined,index:Map<string,number>,fallback:number)=>{const values=(ids??[]).flatMap(id=>index.has(id)?[index.get(id)!]:[]);return values.length?values.reduce((a,b)=>a+b,0)/values.length:fallback;};
+    for(let i=0;i<ordered.length;i++){
+        const col=ordered[i][1];
+        const base=new Map(col.map((n,j)=>[n.id,j] as const));
+        if(i>0){
+            const prevIndex=new Map(ordered[i-1][1].map((n,j)=>[n.id,j] as const));
+            col.sort((a,b)=>{const da=bary(predecessors.get(a.id),prevIndex,base.get(a.id)??0), db=bary(predecessors.get(b.id),prevIndex,base.get(b.id)??0);return da-db || (base.get(a.id)??0)-(base.get(b.id)??0) || a.name.localeCompare(b.name);});
+        }
+        const stable=new Map(col.map((n,j)=>[n.id,j] as const));
+        if(i+1<ordered.length){
+            const nextIndex=new Map(ordered[i+1][1].map((n,j)=>[n.id,j] as const));
+            col.sort((a,b)=>{const da=bary(successors.get(a.id),nextIndex,stable.get(a.id)??0), db=bary(successors.get(b.id),nextIndex,stable.get(b.id)??0);return da-db || (stable.get(a.id)??0)-(stable.get(b.id)??0) || a.name.localeCompare(b.name);});
+        }
+    }
+    const out=new Map<string,Point>();let x=0;for(const [,col] of ordered){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+4;maxW=Math.max(maxW,size.w);}x+=maxW+8;}return out;
 }
 const directions=[{x:1,y:0},{x:0,y:1},{x:-1,y:0},{x:0,y:-1}];
 const outward=(a:Anchor)=>a.side===2?1:a.side===1?0:2;

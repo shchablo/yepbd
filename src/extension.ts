@@ -273,11 +273,18 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
             if(s.revision!==m.revision||s.stale||doc.getText()!==s.sources.get(uri.toString()))return;
             await this.openDestination({uri,module:child.type},[...s.parents,{uri:s.document.uri,module:s.module}].slice(-50));
         }
-        else if(m.type==='export'&&typeof m.svg==='string'&&m.svg.length<5000000&&m.svg.startsWith('<svg')){
-            // SVG is constructed from our own SVG DOM; reject script, external references and event attributes.
-            if(/<\s*(?:script|foreignObject|iframe|image|use|a)\b|\son[a-z]+\s*=|(?:href|src)\s*=|url\s*\(/i.test(m.svg))return;
-            const target=await vscode.window.showSaveDialog({filters:{SVG:['svg']},defaultUri:s.document.uri.with({path:s.document.uri.path.replace(/\.sv$/i,'.svg')})});
-            if(target&&vscode.workspace.isTrusted){if(target.scheme!=='file'||!/\.svg$/i.test(target.path)){void vscode.window.showWarningMessage('YepBD: choose a local .svg export file');return;}await vscode.workspace.fs.writeFile(target,new TextEncoder().encode(m.svg));}
+        else if(m.type==='export'&&typeof m.content==='string'&&(m.format==='svg'||m.format==='drawio')){
+            if(!vscode.workspace.isTrusted)return;
+            const {format,content}=m;
+            if(content.length>=5000000){void vscode.window.showWarningMessage('YepBD: export exceeds the 5 MB limit');return;}
+            // Export is generated locally. Reject active/external markup before saving.
+            if(format==='svg'&&(!content.startsWith('<svg')||/<\s*(?:script|foreignObject|iframe|image|use|a)\b|\son[a-z]+\s*=|(?:href|src)\s*=|url\s*\(/i.test(content)))return;
+            if(format==='drawio'&&(!content.startsWith('<mxfile ')||!content.endsWith('</mxfile>')||/<(?!\/?(?:mxfile|diagram|mxGraphModel|root|mxCell|mxGeometry|mxPoint|Array|object)(?:\s|\/?>))/i.test(content)||/\s(?:href|src|link|on[a-z]+)\s*=|html=1;|(?:image|link)=https?:/i.test(content)))return;
+            const target=await vscode.window.showSaveDialog({filters:format==='svg'?{SVG:['svg']}:{'draw.io':['drawio']},defaultUri:s.document.uri.with({path:s.document.uri.path.replace(/\.sv$/i,`.${format}`)})});
+            if(target&&vscode.workspace.isTrusted){
+                if(target.scheme!=='file'||!target.path.toLowerCase().endsWith(`.${format}`)){void vscode.window.showWarningMessage(`YepBD: choose a local .${format} export file`);return;}
+                await vscode.workspace.fs.writeFile(target,new TextEncoder().encode(content));
+            }
         }
         else if (m.type === 'navigate') {
             const node = typeof m.node === 'string' ? s.design.nodes.find(n => n.id === m.node && n.kind === 'instance') : undefined;

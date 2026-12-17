@@ -11,3 +11,9 @@ test('failed persistence retains memory and a later operation retries',async()=>
 test('empty migration marker prevents repeat import; invalid version does not restore',()=>{const store=new WorkspaceLayouts({version:2,sources:[['file:///a.sv',emptySource()]]},async()=>{},()=>{});assert.equal(store.has('file:///a.sv'),true);assert.equal(Object.keys(store.get('file:///a.sv').modules).length,0);assert.equal(Object.keys(decodeSource({version:9,modules:{top:{}}}).modules).length,0);});
 
 test('bottom signal section collapse survives workspace restoration and pruning',()=>{const l=emptyLayout(),k=sectionKey('n','signals:bottom');setCollapsed(l,k,true);const r=decodeSource({version:2,modules:{top:l}}).modules.top;assert.equal(r.collapsed[k],true);assert.equal(pruneLayout(r,{nodes:[{id:'n',ports:[]}]}).collapsed[k],true);setCollapsed(r,k,false);assert.equal(r.collapsed[k],undefined);});
+
+test('1.6.1 defaults: parameters collapsed, every signal section expanded; explicit overrides restored',()=>{
+ const {collapseDefault}=require('../dist/host/layout');const l=emptyLayout(),p=sectionKey('u','params');assert.equal(collapseDefault(p),true);for(const side of ['left','right','bottom'])assert.equal(collapseDefault(sectionKey('u','signals:'+side)),false);
+ setCollapsed(l,p,false);setCollapsed(l,sectionKey('u','signals:right'),true);
+ const restored=decodeSource({version:2,modules:{top:l}}).modules.top;assert.equal(restored.collapsed[p],false);assert.equal(restored.collapsed[sectionKey('u','signals:right')],true);
+});

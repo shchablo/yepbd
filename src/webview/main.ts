@@ -1,5 +1,7 @@
+import { drawioDocument } from '../drawio.js';
+import type { DiagramBlock, DiagramLabel, DiagramNet, DiagramBranch } from '../drawio.js';
 import type { Design, Layout, Node, Point, Port, ToHost, ToView, Viewport } from '../model';
-import { emptyLayout, GRID, sectionKey, point } from '../layout.js';
+import { emptyLayout, GRID, sectionKey, point, collapseDefault } from '../layout.js';
 import { instanceEntries, isMasked, maskKey, portSide, projectedHiddenPorts, signalEntries, visiblePairs } from '../display.js';
 import type { ListEntry } from '../display.js';
 import { automaticPositions, freePosition, GridRouter, mergeSegments, overlaps } from '../geometry.js';
@@ -13,6 +15,8 @@ const NS='http://www.w3.org/2000/svg';
 function el<K extends keyof SVGElementTagNameMap>(tag:K,attrs:Record<string,string|number>={},text?:string):SVGElementTagNameMap[K]{const e=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))e.setAttribute(k,String(v));if(text!==undefined)e.textContent=text;return e;}
 let design:Design|undefined,layout:Layout=emptyLayout(),revision=0,stale=false,view:Viewport={x:20,y:20,zoom:1};
 const positions=new Map<string,Point>(),sizes=new Map<string,{w:number;h:number}>(),anchors=new Map<string,Anchor>(),nodeEls=new Map<string,SVGGElement>(),netEls=new Map<string,SVGGElement>();
+const exportLabels=new Map<string,DiagramLabel[]>();
+let exportNets:DiagramNet[]=[];
 const selected=new Set<string>(),selectedSignals=new Set<string>(),closedList=new Set<string>();
 let fitNext=false;
 let deferRouting=false;
@@ -33,10 +37,10 @@ function parameterLabel(p:{name:string;value:string;local?:boolean}){return `${p
 interface Row{label:string;ports:Port[];side:'left'|'right'|'bottom';key?:string;closed?:boolean;kind:'section'|'port'|'param'|'stub';height:number;tip?:string;}
 function rows(n:Node):Row[]{
     const out:Row[]=[];
-    if(n.parameters.length){const key=sectionKey(n.id,'params'),closed=layout.collapsed[key]??true;out.push({label:`${closed?'▸':'▾'} Parameters`,ports:[],side:'left',key,closed,kind:'section',height:2});if(!closed)for(const param of n.parameters)out.push({label:parameterLabel(param),ports:[],side:'left',kind:'param',height:2,tip:param.local?'localparam':'parameter'});}
+    if(n.parameters.length){const key=sectionKey(n.id,'params'),closed=layout.collapsed[key]??collapseDefault(key);out.push({label:`${closed?'▸':'▾'} Parameters`,ports:[],side:'left',key,closed,kind:'section',height:2});if(!closed)for(const param of n.parameters)out.push({label:parameterLabel(param),ports:[],side:'left',kind:'param',height:2,tip:param.local?'localparam':'parameter'});}
     for(const side of ['left','right','bottom'] as const){
         const ports=n.ports.filter(p=>!hidden.has(p.id)&&portSide(p)===side);if(!ports.length)continue;
-        const key=sectionKey(n.id,`signals:${side}`),closed=layout.collapsed[key]??false;
+        const key=sectionKey(n.id,`signals:${side}`),closed=layout.collapsed[key]??collapseDefault(key);
         const heading=side==='bottom'?'Signals':ports.every(p=>p.direction===(side==='left'?'input':'output'))?(side==='left'?'Inputs':'Outputs'):'Signals';
         out.push({label:`${closed?'▸':'▾'} ${heading}`,ports:[],side,key,closed,kind:'section',height:2});
         // Keep separate electrical anchors when collapsed; never merge different nets on one pin.
@@ -45,7 +49,7 @@ function rows(n:Node):Row[]{
     return out;
 }
 function automatic(){return design?automaticPositions(design,shown(),layout,sizes):new Map<string,Point>();}
-function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimationFrame(frame);frame=0;}signals=signalEntries(design);instances=instanceEntries(design);hidden=projectedHiddenPorts(design,layout);world.replaceChildren();connections=el('g');blocks=el('g');world.append(connections,blocks);anchors.clear();nodeEls.clear();sizes.clear();netEls.clear();svg.classList.toggle('stale',stale);
+function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimationFrame(frame);frame=0;}signals=signalEntries(design);instances=instanceEntries(design);hidden=projectedHiddenPorts(design,layout);world.replaceChildren();connections=el('g');blocks=el('g');world.append(connections,blocks);anchors.clear();nodeEls.clear();sizes.clear();netEls.clear();exportLabels.clear();svg.classList.toggle('stale',stale);
     positions.clear();
     for(const n of design.nodes)if(layout.positions[n.id])positions.set(n.id,{...layout.positions[n.id]});
     const geometry=shown().map(n=>{
@@ -60,7 +64,9 @@ function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimation
     // Existing positions reserve space before adding new nodes. Never overlap block bodies.
     for(const {n,w,h} of [...geometry].sort((a,b)=>Number(positions.has(b.n.id))-Number(positions.has(a.n.id)))){const p=freePosition(positions.get(n.id)??defaults.get(n.id)!,{w,h},occupied);positions.set(n.id,p);occupied.push({...p,w,h});}
     for(const {n,left,right,bottom,bottomPins,bottomWidth,mainH,w,h} of geometry){const p=positions.get(n.id)!;const g=el('g',{class:`node ${n.kind}${n.interfaceInstance?' interface':''}${n.unresolved?' unresolved':''}`,transform:`translate(${p.x*GRID} ${p.y*GRID})`,'data-node':n.id});nodeEls.set(n.id,g);g.append(el('rect',{width:w*GRID,height:h*GRID,rx:3}),el('text',{x:10,y:19,class:'node-name'},n.name),el('text',{x:10,y:35,class:'node-type'},n.type));g.append(el('title',{},`${n.name} · ${n.type}${n.unresolved?' · definition unresolved':''}${n.definition?' · double-click to open module':''}`));
+        const labels:DiagramLabel[]=[{text:n.name,x:10,y:19,align:'start',kind:'name'},{text:n.type,x:10,y:35,align:'start',kind:'type'}];exportLabels.set(n.id,labels);
         const renderRow=(r:Row,x:number,y:number,alignment:'start'|'end'|'middle',pin?:{x:number;y:number;side:Anchor['side']})=>{
+            if(r.kind!=='stub')labels.push({text:r.label,x,y,align:alignment,kind:r.kind});
             const text=el('text',{x,y,'text-anchor':alignment,class:r.kind==='section'?'section-label':r.kind==='param'?'param-label':'port-label'},r.label);g.append(text);text.append(el('title',{},r.tip??r.label));if(r.ports.length)text.setAttribute('data-port',r.ports[0].id);
             let line:SVGLineElement|undefined;
             if(pin&&r.ports.length){const dx=pin.side===2?0:pin.side,dy=pin.side===2?1:0;line=el('line',{x1:pin.x*GRID,x2:(pin.x+dx)*GRID,y1:pin.y*GRID,y2:(pin.y+dy)*GRID,class:'port-line','data-port':r.ports[0].id});line.append(el('title',{},r.tip??r.label));g.append(line);for(const port of r.ports)anchors.set(port.id,{x:pin.x+dx,y:pin.y+dy,side:pin.side});}
@@ -82,17 +88,17 @@ function render(){if(!design)return;deferRouting=false;if(frame){cancelAnimation
 }
 function anchor(node:string,port:string):Anchor|undefined{const p=positions.get(node),a=anchors.get(port);return p&&a?{x:p.x+a.x,y:p.y+a.y,side:a.side}:undefined;}
 const pathData=(points:Point[])=>points.map((p,i)=>`${i?'L':'M'} ${p.x*GRID} ${p.y*GRID}`).join(' ');
-function drawConnections(){if(!design)return;connections.replaceChildren();netEls.clear();routeFailures=0;const obstacles=bodies(),ids=new Set(nodeEls.keys());
+function drawConnections(){if(!design)return;connections.replaceChildren();netEls.clear();routeFailures=0;exportNets=[];const obstacles=bodies(),ids=new Set(nodeEls.keys());
     const allAnchors=shown().flatMap(n=>n.ports.flatMap(p=>{const a=anchor(n.id,p.id);return a?[a]:[];}));const router=new GridRouter(obstacles,allAnchors);
-    for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;const pairs=visiblePairs(net,ids),group=el('g',{class:`net-group${net.uncertain||stale?' uncertain':''}`,'data-net':net.id});netEls.set(net.id,group);const paths=new Map<string,Point[][]>(),hits:SVGPathElement[]=[],key=maskKey('net',net.id),css=`net${net.uncertain||stale?' uncertain':''}${(net.width??1)>1?' bus':''}`;
+    for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;const pairs=visiblePairs(net,ids),group=el('g',{class:`net-group${net.uncertain||stale?' uncertain':''}`,'data-net':net.id});netEls.set(net.id,group);const paths=new Map<string,DiagramBranch[]>(),hits:SVGPathElement[]=[],key=maskKey('net',net.id),css=`net${net.uncertain||stale?' uncertain':''}${(net.width??1)>1?' bus':''}`;
         for(const [a,b]of pairs){const start=anchor(a.node,a.port),end=anchor(b.node,b.port);if(!start||!end)continue;
             const rangeKey=JSON.stringify([a.range??null,b.range??null]);const points=router.route(start,end,JSON.stringify([net.id,rangeKey]),net.id);if(!points){routeFailures++;continue;}
-            const bucket=paths.get(rangeKey)??[];bucket.push(points);paths.set(rangeKey,bucket);
+            const bucket=paths.get(rangeKey)??[];bucket.push({source:a.port,target:b.port,points});paths.set(rangeKey,bucket);
             const hit=el('path',{d:pathData(points),class:'net-hit'});hit.append(el('title',{},`${net.name}${b.range?` [${b.range[1]}:${b.range[0]}]`:''}${net.kind==='reference'?' — source reference; direction unverified':net.uncertain?' — uncertain':''}`));hits.push(hit);
             hit.addEventListener('contextmenu',e=>{const item=signals.find(i=>i.key===key);if(item)showEntryMenu(e,item);});
             hit.addEventListener('pointerdown',e=>{if(e.button!==0||stale)return;e.stopPropagation();hideMenu();selected.clear();if(!(e.ctrlKey||e.metaKey))selectedSignals.clear();selectedSignals.add(key);applySelection();svg.focus({preventScroll:true});});
         }
-        for(const bucket of paths.values()){const merged=mergeSegments(bucket);const d=merged.segments.map(s=>pathData([s.a,s.b])).join(' ');if(d)group.append(el('path',{d,class:css}));for(const p of merged.junctions)group.append(el('circle',{cx:p.x*GRID,cy:p.y*GRID,r:3,class:'junction'}));}
+        for(const [range,bucket] of paths){exportNets.push({name:net.name,id:net.id,range,uncertain:net.uncertain||stale,bus:(net.width??1)>1,branches:bucket});const merged=mergeSegments(bucket.map(b=>b.points));const d=merged.segments.map(s=>pathData([s.a,s.b])).join(' ');if(d)group.append(el('path',{d,class:css}));for(const p of merged.junctions)group.append(el('circle',{cx:p.x*GRID,cy:p.y*GRID,r:3,class:'junction'}));}
         group.append(...hits);if(group.childNodes.length){group.addEventListener('pointerenter',()=>group.classList.add('hover'));group.addEventListener('pointerleave',()=>group.classList.remove('hover'));connections.append(group);}
     }applySelection();updateStatus();
 }
@@ -124,8 +130,19 @@ function nextNudge(){
 }
 const arrowDelta:Record<string,Point>={ArrowLeft:{x:-1,y:0},ArrowRight:{x:1,y:0},ArrowUp:{x:0,y:-1},ArrowDown:{x:0,y:1}};
 function autoLayout(){if(stale)return;fitNext=true;send({type:'positions',revision,positions:{},clear:true});}
-function exportSvg(){if(!design||!nodeEls.size)return;const transient=[...world.querySelectorAll<SVGElement>('.selected,.linked,.dimmed,.hover,.port-selected')].map(e=>[e,e.getAttribute('class')??''] as const);for(const [e]of transient)e.classList.remove('selected','linked','dimmed','hover','port-selected');const clone=world.cloneNode(true) as SVGGElement,original=[world,...world.querySelectorAll<SVGElement>('*')],copies=[clone,...clone.querySelectorAll<SVGElement>('*')];for(let i=0;i<original.length;i++){const css=getComputedStyle(original[i]);for(const prop of ['fill','stroke','stroke-width','stroke-dasharray','font-size','font-weight','font-family','opacity','text-anchor'])copies[i].setAttribute(prop,css.getPropertyValue(prop));}for(const [e,c]of transient)e.setAttribute('class',c);clone.removeAttribute('transform');for(const e of clone.querySelectorAll('.net-hit'))e.remove();const b=world.getBBox(),out=el('svg',{xmlns:NS,viewBox:`${b.x-12} ${b.y-12} ${b.width+24} ${b.height+24}`,width:Math.ceil(b.width+24),height:Math.ceil(b.height+24)});out.append(clone);send({type:'export',revision,svg:new XMLSerializer().serializeToString(out)});}
-function canvasActions():MenuAction[]{return[{label:'Fit to View',run:()=>fit()},{label:'Auto Layout',run:autoLayout},{label:'Reset View State',run:()=>send({type:'reset',revision})},{label:'Refresh',run:()=>send({type:'refresh'})},{label:'Undo',run:()=>send({type:'undo',revision})},{label:'Redo',run:()=>send({type:'redo',revision})},{label:'Export SVG',run:exportSvg}];}
+function exportSvg(){if(!design||!nodeEls.size)return;const transient=[...world.querySelectorAll<SVGElement>('.selected,.linked,.dimmed,.hover,.port-selected')].map(e=>[e,e.getAttribute('class')??''] as const);for(const [e]of transient)e.classList.remove('selected','linked','dimmed','hover','port-selected');const clone=world.cloneNode(true) as SVGGElement,original=[world,...world.querySelectorAll<SVGElement>('*')],copies=[clone,...clone.querySelectorAll<SVGElement>('*')];for(let i=0;i<original.length;i++){const css=getComputedStyle(original[i]);for(const prop of ['fill','stroke','stroke-width','stroke-dasharray','font-size','font-weight','font-family','opacity','text-anchor'])copies[i].setAttribute(prop,css.getPropertyValue(prop));}for(const [e,c]of transient)e.setAttribute('class',c);clone.removeAttribute('transform');for(const e of clone.querySelectorAll('.net-hit'))e.remove();const b=world.getBBox(),out=el('svg',{xmlns:NS,viewBox:`${b.x-12} ${b.y-12} ${b.width+24} ${b.height+24}`,width:Math.ceil(b.width+24),height:Math.ceil(b.height+24)});out.append(clone);send({type:'export',revision,format:'svg',content:new XMLSerializer().serializeToString(out)});}
+function exportDrawio(){
+    if(!design||!nodeEls.size||drag)return;
+    // Rebuild pending routes if the last keyboard or pointer update has not painted yet.
+    if(frame){cancelAnimationFrame(frame);frame=0;drawConnections();}
+    const blocks:DiagramBlock[]=shown().flatMap(n=>{
+        const r=rect(n.id);if(!r||!nodeEls.has(n.id))return[];
+        return [{...r,id:n.id,name:n.name,type:n.type,dashed:!!(n.unresolved||n.interfaceInstance||n.kind==='pl'),labels:exportLabels.get(n.id)??[],pins:n.ports.flatMap(p=>{const a=anchors.get(p.id);return a?[{id:p.id,name:p.name,anchor:a}]:[];})}];
+    });
+    const notice=[design.incomplete?'partial RTL analysis':'',routeFailures?`${routeFailures} routes unavailable`:''].filter(Boolean).join('; ');
+    try{send({type:'export',revision,format:'drawio',content:drawioDocument(design.module,blocks,exportNets,notice)});}catch{updateStatus('Unable to export the current route graph');}
+}
+function canvasActions():MenuAction[]{return[{label:'Fit to View',run:()=>fit()},{label:'Auto Layout',run:autoLayout},{label:'Reset View State',run:()=>send({type:'reset',revision})},{label:'Refresh',run:()=>send({type:'refresh'})},{label:'Undo',run:()=>send({type:'undo',revision})},{label:'Redo',run:()=>send({type:'redo',revision})},{label:'Export SVG',run:exportSvg},{label:'Export draw.io',run:exportDrawio}];}
 function showMenu(e:MouseEvent,actions:MenuAction[]){e.preventDefault();e.stopPropagation();hideMenu();if(stale)actions=actions.filter(a=>a.label==='Refresh'||a.label==='Fit to View');if(!actions.length)return;const menu=$('context');menu.replaceChildren();for(const a of actions){const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitem');b.textContent=a.label;b.addEventListener('click',()=>{hideMenu();a.run();});menu.append(b);}menu.hidden=false;menu.style.left=`${Math.max(0,Math.min(e.clientX,window.innerWidth-menu.offsetWidth))}px`;menu.style.top=`${Math.max(0,Math.min(e.clientY,window.innerHeight-menu.offsetHeight))}px`;menu.querySelector('button')?.focus();}
 function hideMenu(){$('context').hidden=true;}
 function fit(persist=true){if(!nodeEls.size)return;const b=world.getBBox(),r=svg.getBoundingClientRect();view.zoom=Math.max(.05,Math.min(2,(r.width-32)/Math.max(1,b.width),(r.height-32)/Math.max(1,b.height)));view.x=(r.width-b.width*view.zoom)/2-b.x*view.zoom;view.y=(r.height-b.height*view.zoom)/2-b.y*view.zoom;setView();if(persist)saveView();}
