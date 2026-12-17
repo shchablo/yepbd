@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1 — packaging fix
+
+- Replace README with a concise user guide without relative links.
+- Supply commit-specific content and image base URLs to VSCE in GitHub Actions, preventing unresolved repository links during packaging.
+- Keep the 1.7.0 runtime and backend unchanged.
+
 ## 1.7.0 — measured graph and routing optimization
 
 - Replace quadratic mixed-range pair enumeration with a sorted interval spanning forest; retain the linear same-range fan-out path and independent routing buckets.

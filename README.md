@@ -25,7 +25,7 @@ Open a SystemVerilog (`.sv`) file, right-click in the editor and select **YepBD:
 - **Filter:** use the bottom **Signals / Instances** panel to search, inspect and mask signals. Restore hidden signals with **Unmask**.
 - **Inspect:** click section headings to expand or collapse signals and parameters. Signals are expanded by default; parameters are collapsed.
 
-Try the [example design](examples/design.sv) to get familiar with the interface.
+Try the bundled example design to get familiar with the interface.
 
 ## Reading the diagram
 
@@ -67,4 +67,4 @@ Your layout and display preferences are saved automatically in VS Code, locally 
 
 ## License
 
-[MIT](LICENSE)
+Released under the MIT license.

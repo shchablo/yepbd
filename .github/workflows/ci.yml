@@ -35,7 +35,12 @@ jobs:
           curl --fail --location --retry 3 https://update.code.visualstudio.com/1.90.0/linux-x64/stable -o "$RUNNER_TEMP/yepbd-vscode.tar.gz"
           tar -xzf "$RUNNER_TEMP/yepbd-vscode.tar.gz" -C "$RUNNER_TEMP/yepbd-vscode" --strip-components=1
           xvfb-run -a "$RUNNER_TEMP/yepbd-vscode/code" --no-sandbox --disable-gpu --disable-workspace-trust --skip-welcome --skip-release-notes --user-data-dir="$RUNNER_TEMP/yepbd-user" --extensions-dir="$RUNNER_TEMP/yepbd-extensions" --extensionDevelopmentPath="$GITHUB_WORKSPACE" --extensionTestsPath="$GITHUB_WORKSPACE/test/integration.cjs" "$GITHUB_WORKSPACE/examples"
-      - run: npm run package
+      - name: Package VSIX
+        shell: bash
+        run: |
+          npm run package -- \
+            --baseContentUrl "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/" \
+            --baseImagesUrl "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/raw/${GITHUB_SHA}/"
       - uses: actions/upload-artifact@v4
         with:
           name: yepbd-${{ matrix.os }}

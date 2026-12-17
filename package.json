@@ -2,7 +2,7 @@
   "name": "yepbd",
   "displayName": "YepBD \u2014 SystemVerilog Block Design",
   "description": "Offline, source-driven structural SystemVerilog diagrams",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "publisher": "yepbd",
   "license": "MIT",
   "engines": {
