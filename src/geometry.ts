@@ -1,6 +1,7 @@
 import type { Design, Layout, Point, Node } from './model.js';
 import { drives, isMasked, maskKey, portSide, visiblePairs } from './display.js';
-export interface Rect { x:number; y:number; w:number; h:number; }
+export interface BlockSize { w:number; h:number; below?:number; }
+export interface Rect extends Point, BlockSize {}
 export interface Anchor extends Point { side:-1|1|2; }
 export interface Segment { a:Point; b:Point; }
 const key=(p:Point)=>`${p.x},${p.y}`;
@@ -15,12 +16,17 @@ export function clearSegment(a:Point,b:Point,rects:Rect[]):boolean{
 }
 export function pathClear(points:Point[],rects:Rect[]):boolean{return points.every((p,i)=>gridPoint(p)&&!rects.some(r=>inside(p,r))&&(!i||clearSegment(points[i-1],p,rects)));}
 export function simplify(points:Point[]):Point[]{const out:Point[]=[];for(const p of points){const b=out.at(-1),a=out.at(-2);if(b&&equal(b,p))continue;if(a&&b&&distance(a,p)===distance(a,b)+distance(b,p)&&(a.x===b.x&&b.x===p.x||a.y===b.y&&b.y===p.y))out.pop();out.push({x:p.x,y:p.y});}return out;}
-export function place(requested:Point,size:{w:number;h:number},occupied:Rect[],gap=4):Point|undefined{return gridPoint(requested)&&!occupied.some(o=>overlaps({...requested,...size},o,gap))?requested:undefined;}
-export function freePosition(requested:Point,size:{w:number;h:number},occupied:Rect[]):Point{
+const belowGap=(r:BlockSize,gap=4)=>Math.max(gap,r.below??gap);
+/** Directional clearance: a lower block must leave the upper bank room to escape.
+ * Horizontal neighbors need only the ordinary side clearance. */
+export function placementConflict(a:Rect,b:Rect,gap=4):boolean{
+    return a.x<b.x+b.w+gap&&a.x+a.w+gap>b.x&&a.y<b.y+b.h+belowGap(b,gap)&&a.y+a.h+belowGap(a,gap)>b.y;
+}
+export function place(requested:Point,size:BlockSize,occupied:Rect[],gap=4):Point|undefined{return gridPoint(requested)&&!occupied.some(o=>placementConflict({...requested,...size},o,gap))?requested:undefined;}
+export function freePosition(requested:Point,size:BlockSize,occupied:Rect[]):Point{
     if(place(requested,size,occupied))return requested;
-    // Try nearby edges before placing below the existing drawing. No unbounded search.
-    const candidates=occupied.flatMap(r=>[{x:r.x+r.w+4,y:requested.y},{x:r.x-size.w-4,y:requested.y},{x:requested.x,y:r.y+r.h+4},{x:requested.x,y:r.y-size.h-4}]).sort((a,b)=>distance(a,requested)-distance(b,requested)||a.y-b.y||a.x-b.x);
-    return candidates.find(p=>place(p,size,occupied))??{x:requested.x,y:occupied.reduce((y,r)=>Math.max(y,r.y+r.h+4),requested.y)};
+    const candidates=occupied.flatMap(r=>[{x:r.x+r.w+4,y:requested.y},{x:r.x-size.w-4,y:requested.y},{x:requested.x,y:r.y+r.h+belowGap(r)},{x:requested.x,y:r.y-size.h-belowGap(size)}]).sort((a,b)=>distance(a,requested)-distance(b,requested)||a.y-b.y||a.x-b.x);
+    return candidates.find(p=>place(p,size,occupied))??{x:requested.x,y:occupied.reduce((y,r)=>Math.max(y,r.y+r.h+belowGap(r)),requested.y)};
 }
 /** Exact inversion count for straight edges between two ordered layers.
  * Equal source or target positions do not count as crossings. O(E log E).
@@ -78,7 +84,7 @@ export function medianShift(offsets:readonly number[]):number{
     return best;
 }
 /** Deterministic flow layers. Neutral edges contribute to ordering, not direction. */
-export function automaticPositions(design:Design,nodes:Node[],layout:Layout,sizes:Map<string,{w:number;h:number}>):Map<string,Point>{
+export function automaticPositions(design:Design,nodes:Node[],layout:Layout,sizes:Map<string,BlockSize>):Map<string,Point>{
     const ids=new Set(nodes.map(n=>n.id)),byId=new Map(nodes.map(n=>[n.id,n])),ports=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const))),next=new Map<string,Set<string>>(),edges:[string,string][]=[];
     for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;for(const pair of visiblePairs(net,ids)){
         let [a,b]=pair;
@@ -132,7 +138,7 @@ export function automaticPositions(design:Design,nodes:Node[],layout:Layout,size
             if(b[0]<a[0]||b[0]===a[0]&&b[1]<a[1])ordered[i][1]=candidate.map(j=>col[j]);
         }
     }
-    const out=new Map<string,Point>();let x=0;for(const [,col] of ordered){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+4;maxW=Math.max(maxW,size.w);}x+=maxW+8;}
+    const out=new Map<string,Point>();let x=0;for(const [,col] of ordered){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+belowGap(size);maxW=Math.max(maxW,size.w);}x+=maxW+8;}
     // Coordinate descent on the vertical L1 distance between block centers:
     // shift a whole column by an integer median, without changing its order
     // or clearance. The first column is fixed to prevent arbitrary drift.
@@ -166,7 +172,7 @@ export class GridRouter {
     private trees=new Map<string,Map<string,Map<string,Point>>>();
     private leads=new Map<string,string>();
     private budget:number;
-    constructor(private readonly bodies:Rect[],anchors:Anchor[]=[],budget=400000){this.anchorCells=new Set(anchors.map(key));this.leadCells=new Set(anchors.map(a=>key(lead(a))));this.budget=budget;
+    constructor(private readonly bodies:Rect[],anchors:Anchor[]=[],budget=400000,private readonly wide=false){this.anchorCells=new Set(anchors.map(key));this.leadCells=new Set(anchors.map(a=>key(lead(a))));this.budget=budget;
         for(const r of bodies){const x0=Math.floor(r.x/16),x1=Math.floor((r.x+r.w)/16),y0=Math.floor(r.y/16),y1=Math.floor((r.y+r.h)/16);
             if((x1-x0+1)*(y1-y0+1)>256){this.large.push(r);continue;}
             for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++){const k=`${x},${y}`,bucket=this.tiles.get(k)??[];bucket.push(r);this.tiles.set(k,bucket);}}
@@ -180,7 +186,7 @@ export class GridRouter {
         const id=(p:Point,dir:number)=>`${key(p)},${dir}`;
         const tree=this.trees.get(group),step=tree&&!branchOnly?1:4;const first:Item={p:a,dir:startDir,cost:0,score:distance(a,b)*step,id:id(a,startDir)};
         const heap=new Heap(),costs=new Map([[first.id,0]]);heap.push(first);let iterations=0;
-        while(heap.length&&iterations++<20000&&this.budget-->0){const item=heap.pop();if(costs.get(item.id)!==item.cost)continue;
+        while(heap.length&&iterations++<(this.wide?50000:20000)&&this.budget-->0){const item=heap.pop();if(costs.get(item.id)!==item.cost)continue;
             if(equal(item.p,b)&&(shared.has(key(b))||!this.occupied(b,group)||endDir<4&&axis(item.dir)===axis(endDir)&&this.canCross(b,endDir,group))){const out:Point[]=[];let cursor:Item|undefined=item;while(cursor){out.push(cursor.p);cursor=cursor.previous;}return out.reverse();}
             for(const [dir,delta] of directions.entries()){
                 if(item.dir<4&&(item.dir+2)%4===dir)continue;
@@ -240,7 +246,7 @@ export class GridRouter {
         if(!shared.has(key(first))&&!this.canCross(first,startDir,group)||!shared.has(key(last))&&!this.canCross(last,endDir,group))return;
         let points=this.branch(a,b,group,shared);
         if(!points){const reverse=this.branch(b,a,group,shared);if(reverse)points=reverse.reverse();}
-        if(!points){const middle=this.search(first,last,group,12,startDir,endDir,shared)??this.search(first,last,group,40,startDir,endDir,shared);if(!middle)return;points=[{x:a.x,y:a.y},...middle,{x:b.x,y:b.y}];}
+        if(!points){const middle=this.search(first,last,group,12,startDir,endDir,shared)??this.search(first,last,group,40,startDir,endDir,shared)??(this.wide?this.search(first,last,group,160,startDir,endDir,shared):undefined);if(!middle)return;points=[{x:a.x,y:a.y},...middle,{x:b.x,y:b.y}];}
         // A terminal approach cannot double back along the final stub.
         if(points.length>=3&&equal(points.at(-3)!,b))return;
         // Collinear compression preserves the exact geometric union; validate long
@@ -248,6 +254,27 @@ export class GridRouter {
         const compact=simplify(points);if(!pathClear(compact,this.bodies))return;this.reserve(points,group);for(const p of [a,b])this.leads.set(key(p),net);return compact;
     }
     between(a:Point,b:Point,group='test'):Point[]|undefined{const p=this.search(a,b,group,12)??this.search(a,b,group,40);if(!p)return;this.reserve(p,group);return simplify(p);}
+}
+export interface RouteRequest { start:Anchor; end:Anchor; group:string; net:string; }
+/** Try complete, mutually consistent routing plans. Route bottom banks first;
+ * if congested, give failed groups priority in a fresh occupancy graph.
+ * Never mix paths from separate attempts or trade a complete plan for a partial one. */
+export function routeBranches(bodies:Rect[],anchors:Anchor[],requests:RouteRequest[],retry=true):(Point[]|undefined)[]{
+    const byGroup=new Map<string,number[]>();for(const [i,r] of requests.entries()){const ids=byGroup.get(r.group)??[];ids.push(i);byGroup.set(r.group,ids);}
+    const bottom=(ids:number[])=>Number(ids.some(i=>requests[i].start.side===2||requests[i].end.side===2));
+    const groups=[...byGroup.values()].sort((a,b)=>bottom(b)-bottom(a));
+    const budget=Math.min(1200000,Math.max(400000,requests.length*4000));
+    const attempt=(order:number[][],wide=false)=>{
+        const router=new GridRouter(bodies,anchors,budget,wide),paths: (Point[]|undefined)[]=new Array(requests.length).fill(undefined);
+        for(const ids of order)for(const i of ids){const r=requests[i];paths[i]=router.route(r.start,r.end,r.group,r.net);}return paths;
+    };
+    let best=attempt(groups),count=best.filter(Boolean).length;
+    if(!retry||count===requests.length)return best;
+    const failed=(ids:number[])=>Number(ids.some(i=>!best[i]));
+    const priority=[...groups].sort((a,b)=>failed(b)-failed(a));
+    const candidate=attempt(priority,true),n=candidate.filter(Boolean).length;if(n>count){best=candidate;count=n;}
+    if(count<requests.length&&requests.length<=200){const reverse=attempt([...groups].reverse(),true);if(reverse.filter(Boolean).length>count)best=reverse;}
+    return best;
 }
 export function route(a:Anchor,b:Anchor,bodies:Rect[]):Point[]|undefined{return new GridRouter(bodies,[a,b]).route(a,b,'net');}
 export function routeBetween(a:Point,b:Point,bodies:Rect[]):Point[]|undefined{return new GridRouter(bodies).between(a,b);}

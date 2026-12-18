@@ -23,7 +23,7 @@ Open a SystemVerilog (`.sv`) file, right-click in the editor and select **YepBD:
 - **Trace:** select a signal to highlight its network, or use **Focus** on an instance to reduce distractions.
 - **Organize:** move blocks freely on the grid, or choose **Auto Layout** from the diagram's context menu. Connections update automatically.
 - **Filter:** use the bottom **Signals / Instances** panel to search, inspect and mask signals or entire instances. Right-click a block or a list entry and choose **Mask**. Restore hidden objects in the corresponding list using **Masked only** and **Unmask**. Disconnected instances and signals are masked automatically. Constants and explicit unresolved bindings stay visible for inspection. Use Unmask to keep an item visible even after refresh or reopening. Reset View State restores automatic masking. Masking changes only the view, not RTL or structural checks.
-- **Inspect:** click section headings to expand or collapse signals and parameters. Signals are expanded by default; parameters are collapsed.
+- **Inspect:** click section headings to expand or collapse signals and parameters. Signals are expanded by default; parameters are collapsed. Collapsing the bottom section hides its labels while preserving each interface, bidirectional and unresolved connection and its pin position. Blocks leave space below bottom pins for routing.
 
 Try the bundled example design to get familiar with the interface.
 
@@ -69,7 +69,7 @@ To restore it, open the same module and choose **Import Layout**. Block position
 
 Open the project folder for better source discovery. If definitions are missing, check **Settings → YepBD** to specify source files, filelists or defines. Project-wide discovery and export require a trusted workspace.
 
-YepBD reports supported structural issues in the VS Code **Problems** panel. It is not a simulator or a full SystemVerilog compiler: complex constructs and unresolved definitions may produce partial diagrams. Uncertainty is indicated rather than silently treated as a verified connection. If a route cannot be drawn safely, try moving blocks or using **Auto Layout**.
+YepBD reports supported structural issues in the VS Code **Problems** panel. It is not a simulator or a full SystemVerilog compiler: complex constructs and unresolved definitions may produce partial diagrams. Uncertainty is indicated rather than silently treated as a verified connection. If a route cannot be drawn safely, the affected pins are marked and the status bar reports it. Try moving blocks or using **Auto Layout**. Existing positions may be adjusted to leave sufficient routing clearance.
 
 Your layout and display preferences are saved automatically in VS Code, locally to your workspace. Editing the diagram or an exported file never changes the RTL.
 

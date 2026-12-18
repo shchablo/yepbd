@@ -29,3 +29,11 @@ Source ranges are half-open UTF-16 intervals. A lexical module must be unique in
 ## Verification
 
 `npm test` compares interval/range evidence with exhaustive enumeration, SCC ranks with transitive closure and longest-path relaxation, exact ordering with permutation enumeration, median alignment with integer enumeration, and routing with independent shortest-path tests. These are regression and property checks, not a formal proof of every line of implementation. Full SV type/sizing rules, preprocessing, dynamic references, instance-specific nested elaboration and some interface/array constructs remain outside the supported subset. The module-definition diagram uses its default parameters. Uncertain constructs must remain uncertain.
+
+## Stable bottom terminal banks
+
+For a fixed visible node and mask state, the bottom pin spans are computed from full labels even when labels are hidden. The width, height, pin order, anchors, and reserved below-block clearance are independent of the bottom collapse flag. Thus the deterministic router receives the same graph and geometry on collapse or expand. Collapse is not a mask and cannot change the electrical model. Other section toggles can change geometry and trigger rerouting.
+
+Placement reserves four base grid cells plus one per visible bottom pin below the block whenever horizontal spans are within ordinary side clearance. The conflict relation is symmetric even though the required vertical gap belongs to the upper block. This provides additional distinct escape tracks and prevents the known stacked-bank bottleneck; it is not a global feasibility theorem for arbitrary drawings.
+
+The renderer attempts a bottom-first routing plan and, only on incomplete routing, bounded alternate plans with fresh occupancy. Each plan is internally consistent: successful branches must avoid closed body rectangles, and distinct routing groups may cross only at perpendicular straight segments (shared bus leads retain their existing special handling). The retained plan has no fewer routed branches than the first attempt. Unavailable branches are counted and marked at their affected pins; no unsafe placeholder line is drawn.

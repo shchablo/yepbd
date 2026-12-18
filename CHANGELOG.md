@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.1 — stable interface connections
+
+- Collapse bottom sections without changing their block footprint, individual pins, shared interface identities or routes. Masks remain independent.
+- Reserve directional routing clearance below blocks based on bottom pin count, including restored positions, dragging, keyboard movement and alignment.
+- Route bottom banks first; retry congested routing plans with different group order and a bounded wider search. Keep the plan with the most valid branches. Report unavailable routes explicitly on affected pins.
+- Verify separate bottom nets, same-block loops, fan-out, dense stacked blocks, mask independence and collapse/expand stability.
+
 ## 1.9.0 — correctness and navigation
 
 - Use strongly connected components and longest-path ranks on the visual flow graph. Keep neutral connections neutral. Exactly optimize the layer-pair crossing objective for layers of at most 10 nodes (within bounded small diagrams), with weighted same-layer span as a tie-breaker; align columns by the integer L1 median. Larger layers retain bounded barycentric sweeps.

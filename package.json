@@ -1,8 +1,8 @@
 {
   "name": "yepbd",
-  "displayName": "YepBD \u2014 SystemVerilog Block Design",
+  "displayName": "YepBD — SystemVerilog Block Design",
   "description": "Offline, source-driven structural SystemVerilog diagrams",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "publisher": "yepbd",
   "license": "MIT",
   "engines": {

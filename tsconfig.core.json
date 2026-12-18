@@ -13,6 +13,7 @@
     "src/geometry.ts",
     "src/paths.ts",
     "src/drawio.ts",
-    "src/portable.ts"
+    "src/portable.ts",
+    "src/block.ts"
   ]
 }

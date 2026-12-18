@@ -46,3 +46,4 @@ header{padding:3px 8px;gap:6px;min-height:32px;flex-wrap:nowrap}header select{ma
 .grid-dot{fill:var(--vscode-descriptionForeground,#888);opacity:.28}#fit{margin-left:auto}
 
 .node text.port-selected{fill:var(--vscode-focusBorder,#63a5ff);font-weight:600}.port-line.port-selected{stroke:var(--vscode-focusBorder,#63a5ff);stroke-width:2}
+.port-line.route-unavailable{stroke:var(--vscode-editorWarning-foreground,#e2b553);stroke-dasharray:3 2;stroke-width:2}
