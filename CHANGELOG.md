@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.1 — automatic isolation masks
+
+- Mask disconnected instances, open ports and nets without a drawable branch by default, based on the complete unmasked diagram graph. Preserve constants and explicit unresolved bindings.
+- Store explicit Mask/Unmask overrides independently of computed defaults; restore across sessions and Undo/Redo. Reset View State returns to automatic masking.
+- Reveal masked signals in the inventory without changing visibility or opening another diagram.
+- Keep structural verification and RTL unchanged.
+
 ## 1.8.0 — compact interface view and instance masks
 
 - Project whole-interface bindings as neutral shared object hyperedges using exact static instance identity; keep electrical member analysis separate.

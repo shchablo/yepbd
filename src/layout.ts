@@ -20,7 +20,7 @@ export function cleanLayout(raw: unknown, legacy=false): Layout {
         if(point(p))l.positions[k]={x:p.x,y:p.y};
     }
     if(record(raw.collapsed))for(const [k,v] of Object.entries(raw.collapsed).slice(0,10000))if(k.length<=4096&&typeof v==='boolean'&&/,("@"),"(?:params|signals:left|signals:right|signals:bottom)"\]$/.test(k))setCollapsed(l,k,v);
-    if(record(raw.masks))for(const [k,v] of Object.entries(raw.masks).slice(0,20000))if(k.length<=4096&&v===true&&maskable(k)&&(!legacy||!k.startsWith('["instance",')))l.masks[k]=true;
+    if(record(raw.masks))for(const [k,v] of Object.entries(raw.masks).slice(0,20000))if(k.length<=4096&&typeof v==='boolean'&&maskable(k)&&(!legacy||!k.startsWith('["instance",')))l.masks[k]=v;
     if(viewport(raw.viewport))l.viewport={x:raw.viewport.x,y:raw.viewport.y,zoom:raw.viewport.zoom};
     return l;
 }

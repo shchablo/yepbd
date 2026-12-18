@@ -107,6 +107,7 @@ export interface Point {
 export interface Layout {
     positions: Record<string, Point>;
     collapsed: Record<string, boolean>;
+    /** Explicit visual overrides: true = mask, false = keep visible; missing = automatic. */
     masks: Record<string, boolean>;
     viewport?: Viewport;
 }

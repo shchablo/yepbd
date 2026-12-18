@@ -134,6 +134,38 @@ export function visiblePairs(net:Net,visible:Set<string>): [Endpoint,Endpoint][]
     }
     return result;
 }
+/** Classify the complete visual graph, never the currently masked subgraph.
+ * A net is useful when it has a drawable range-compatible branch. An instance
+ * is useful when a branch reaches another node, or a literal/unknown explicit
+ * binding must be preserved. Passive interface owners are not such bindings.
+ * This is a view policy, not a proof of unused RTL. */
+export function automaticMaskKeys(d:Design):Set<string>{
+    const result=new Set<string>(),ids=new Set(d.nodes.map(n=>n.id));
+    const ports=new Map(d.nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const)));
+    const attached=new Set<string>(),connected=new Set<string>();
+    const explicit=(p:Port|undefined)=>!!p&&(p.status==='constant'||p.status==='unknown'&&!p.referenceOnly&&!!p.reference);
+    for(const net of d.nets){
+        const pairs=visiblePairs(net,ids);
+        let preserve=false;
+        for(const e of net.endpoints){attached.add(e.port);if(explicit(ports.get(e.port)))preserve=true;}
+        if(!pairs.length&&!preserve)result.add(maskKey('net',net.id));
+        for(const [a,b] of pairs)if(a.node!==b.node){connected.add(a.node);connected.add(b.node);}
+    }
+    for(const n of d.nodes){
+        for(const p of n.ports){
+            if(explicit(p))connected.add(n.id);
+            else if(!attached.has(p.id))result.add(maskKey('port',p.id));
+        }
+        if(n.kind==='instance'&&!connected.has(n.id))result.add(maskKey('instance',n.id));
+    }
+    return result;
+}
+/** Derived view only. Persist explicit true/false overrides, not defaults. */
+export function applyMaskDefaults(l:Layout,defaults:ReadonlySet<string>):Layout{
+    const masks:Layout['masks']=Object.create(null);
+    for(const k of defaults)masks[k]=true;
+    return {...l,masks:Object.assign(masks,l.masks)};
+}
 export function projectedHiddenPorts(d:Design,l:Layout):Set<string>{
     return hiddenPorts(signalEntries(d),l);
 }

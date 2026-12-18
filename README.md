@@ -22,7 +22,7 @@ Open a SystemVerilog (`.sv`) file, right-click in the editor and select **YepBD:
 - **Navigate:** right-click a block or port to jump to its RTL declaration or binding. Use **Reveal in Block Design** from the text editor to highlight an object in an already open diagram.
 - **Trace:** select a signal to highlight its network, or use **Focus** on an instance to reduce distractions.
 - **Organize:** move blocks freely on the grid, or choose **Auto Layout** from the diagram's context menu. Connections update automatically.
-- **Filter:** use the bottom **Signals / Instances** panel to search, inspect and mask signals or entire instances. Right-click a block or a list entry and choose **Mask**. Restore hidden objects in the corresponding list using **Masked only** and **Unmask**. Masking changes only the view, not RTL or structural checks.
+- **Filter:** use the bottom **Signals / Instances** panel to search, inspect and mask signals or entire instances. Right-click a block or a list entry and choose **Mask**. Restore hidden objects in the corresponding list using **Masked only** and **Unmask**. Disconnected instances and signals are masked automatically. Constants and explicit unresolved bindings stay visible for inspection. Use Unmask to keep an item visible even after refresh or reopening. Reset View State restores automatic masking. Masking changes only the view, not RTL or structural checks.
 - **Inspect:** click section headings to expand or collapse signals and parameters. Signals are expanded by default; parameters are collapsed.
 
 Try the bundled example design to get familiar with the interface.

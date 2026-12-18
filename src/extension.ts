@@ -268,7 +268,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         else if(m.type==='masks'&&Array.isArray(m.keys)&&typeof m.masked==='boolean'){
             const valid=new Set([...signalEntries(this.projection(s.design)),...instanceEntries(s.design)].map(e=>e.key));
             if(m.keys.length>valid.size||!m.keys.every(k=>typeof k==='string'&&valid.has(k)))return;
-            for(const k of m.keys){if(m.masked)l.masks[k]=true;else delete l.masks[k];}changed=true;
+            for(const k of m.keys)l.masks[k]=m.masked;changed=true;
         }
         else if(m.type==='openChild'&&typeof m.node==='string'){
             const child=s.design.nodes.find(n=>n.id===m.node&&n.kind==='instance');if(!child?.definition)return;
