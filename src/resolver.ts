@@ -47,7 +47,7 @@ export async function resolve(document: vscode.TextDocument): Promise<Context> {
         if (text.length > MAX_BYTES) throw Error('Open document exceeds source size limit');
         return text;
     } const stat = await vscode.workspace.fs.stat(uri); if (stat.size > MAX_BYTES)
-        throw Error('File exceeds size limit'); return new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)); }
+        throw Error('File exceeds size limit'); const bytes=await vscode.workspace.fs.readFile(uri);if(bytes.length>MAX_BYTES)throw Error('File exceeds size limit');return new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
     async function filelist(uri: vscode.Uri, depth = 0) { const key = uri.toString(); if (lists.has(key))
         return; if (depth > 16 || lists.size >= 100) {
         warn('Filelist limit reached');
@@ -87,8 +87,9 @@ export async function resolve(document: vscode.TextDocument): Promise<Context> {
                     continue;
                 }
                 try {
-                    const matches = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, p), `{**/node_modules/**,**/.git/**,**/dist/**,**/build/**${exclude.length ? ',' + exclude.join(',') : ''}}`, MAX_FILES);
-                    for (const uri of matches.sort((a, b) => a.toString() < b.toString() ? -1 : a.toString() > b.toString() ? 1 : 0))
+                    const matches = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, p), `{**/node_modules/**,**/.git/**,**/dist/**,**/build/**${exclude.length ? ',' + exclude.join(',') : ''}}`, MAX_FILES+1);
+                    if(matches.length>MAX_FILES)warn(`Configured source glob limited to ${MAX_FILES} files: ${p}`);
+                    for (const uri of matches.sort((a, b) => a.toString() < b.toString() ? -1 : a.toString() > b.toString() ? 1 : 0).slice(0,MAX_FILES))
                         add(uri);
                 }
                 catch (e) {

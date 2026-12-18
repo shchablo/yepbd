@@ -2,7 +2,7 @@
   "name": "yepbd",
   "displayName": "YepBD \u2014 SystemVerilog Block Design",
   "description": "Offline, source-driven structural SystemVerilog diagrams",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "publisher": "yepbd",
   "license": "MIT",
   "engines": {
@@ -20,7 +20,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Only selected source is analyzed; configured sources, legacy import and diagram export require trust."
+      "description": "Only selected source is analyzed; configured sources, legacy import, layout sharing and diagram export require trust."
     },
     "virtualWorkspaces": {
       "supported": false

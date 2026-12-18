@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { analyze, modulesIn, parseProject } from './analyzer';
+import { analyze, moduleAt, modulesIn, parseProject } from './analyzer';
 import { emptyLayout, emptySource, cloneLayout, importLegacy, point, pruneLayout, record, sectionKeys, setCollapsed, viewport, WorkspaceLayouts } from './layout';
 import type { SourceState } from './layout';
 import { Design, Layout, ToView } from './model';
@@ -7,6 +7,8 @@ import { layoutPath } from './paths';
 import * as path from 'node:path';
 import { revealTarget, signalEntries, verificationDiagnostics, diagramDesign, instanceEntries } from './display';
 import { resolve } from './resolver';
+import { sourcePositionIndex } from './lexer';
+import {layoutSuffix, layoutLimit, readLayout, writeLayout} from './portable';
 const TYPE = 'yepbd.blockDesign';
 interface Destination { uri: vscode.Uri; module: string; }
 function projectRoot(uri: vscode.Uri) { return vscode.workspace.getWorkspaceFolder(uri)?.uri ?? uri.with({path: path.posix.dirname(uri.path)}); }
@@ -17,6 +19,7 @@ interface Session {
     metadata: SourceState;
     revision: number;
     design?: Design;
+    diagnosticRevision?: number;
     modules: string[];
     module: string;
     stale: boolean;
@@ -108,10 +111,10 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         void p.webview.postMessage(m); }
     private layout(s: Session) { return s.metadata.modules[s.module] ?? (s.metadata.modules[s.module] = emptyLayout()); }
     private send(s: Session) { if (s.design) this.post(s, { type: 'design', revision: s.revision, design: this.projection(s.design), modules: s.modules, layout: s.metadata.modules[s.design.module] ?? emptyLayout(), stale: s.stale, viewport: s.metadata.modules[s.design.module]?.viewport, canBack: s.parents.length>0 }); }
-    private schedule(s: Session, delay = 180) { clearTimeout(s.timer); const revision = ++s.revision; if (s.design && !s.stale) {
+    private schedule(s: Session, delay = 180) { clearTimeout(s.timer); const hadDiagnostics=s.diagnosticRevision===s.revision,revision = ++s.revision; if (s.design && !s.stale) {
         s.stale = true;
         this.send(s);
-    } s.timer = setTimeout(() => void this.refresh(s, revision), delay); }
+    } if(hadDiagnostics)this.publishProblems();s.timer = setTimeout(() => void this.refresh(s, revision), delay); }
     private async refresh(s: Session, revision: number) { try {
         await s.loading;
         const context = await resolve(s.document);
@@ -127,7 +130,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         p.diagnostics.push(...context.diagnostics);
         const modules = modulesIn(p, s.document.uri.toString());
         const chosen = modules.includes(s.module) ? s.module : modules.includes('top') ? 'top' : modules.at(-1);
-        if (!chosen || p.unreliableSources.has(s.document.uri.toString())) {
+        if (!chosen || p.unreliableSources.has(s.document.uri.toString()) || (p.definitions.get(chosen)?.filter(d=>d.kind==='module'&&d.source.uri===s.document.uri.toString()).length??0)!==1) {
             s.stale = true;
             s.modules = modules;
             if (s.design) {
@@ -139,6 +142,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
                 s.design = { module: s.module, nodes: [], nets: [], issues: [], diagnostics: p.diagnostics, reliable: false };
                 this.send(s);
             }
+            s.diagnosticRevision=revision;
             this.publishProblems();
             return;
         }
@@ -157,6 +161,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         s.modules = modules;
         s.module = chosen;
         s.design = design;
+        s.diagnosticRevision=revision;
         s.stale = false;
         // Do not discard saved positions on partially understood intermediate RTL edits.
         if (design.reliable && !design.nets.some(n => n.uncertain && n.kind !== 'reference') && !design.diagnostics.some(d => d.severity !== 'info'))
@@ -173,27 +178,24 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         this.send(s);
         this.post(s, { type: 'status', message: `STALE — ${String(e)}` });
     } }
-    private publishProblems() { this.problems.clear(); const grouped = new Map<string, vscode.Diagnostic[]>(); const seen = new Set<string>(); for (const s of this.sessions.values())
-        if (s.panels.size)
-            for (const d of s.design ? [...s.design.diagnostics,...(!s.stale?verificationDiagnostics(s.design):[])] : []) {
-                const k = JSON.stringify(d);
-                if (seen.has(k))
-                    continue;
+    private publishProblems() {
+        this.problems.clear();const grouped=new Map<string,vscode.Diagnostic[]>(),seen=new Set<string>(),open=new Map(vscode.workspace.textDocuments.map(d=>[d.uri.toString(),d]));
+        for(const s of this.sessions.values()){
+            if(!s.panels.size||s.diagnosticRevision!==s.revision||!s.design)continue;
+            const positions=new Map<string,(offset:number)=>vscode.Position>(),invalid=new Set<string>();
+            for(const d of [...s.design.diagnostics,...(!s.stale?verificationDiagnostics(s.design):[])]){
+                const {uri,start,end}=d.location,text=s.sources.get(uri),k=JSON.stringify(d);
+                if(seen.has(k)||invalid.has(uri)||text===undefined||start<0||end<start||end>text.length)continue;
+                let pos=positions.get(uri);
+                if(!pos){const doc=open.get(uri);if(doc&&doc.getText()!==text){invalid.add(uri);continue;}
+                    if(doc)pos=o=>doc.positionAt(o);else {const locate=sourcePositionIndex(text);pos=o=>{const p=locate(o);return new vscode.Position(p.line,p.character);};}positions.set(uri,pos);}
                 seen.add(k);
-                const doc = vscode.workspace.textDocuments.find(x => x.uri.toString() === d.location.uri);
-                const text = s.sources.get(d.location.uri);
-                if (!doc && text === undefined)
-                    continue;
-                const pos = (offset: number) => { if (doc)
-                    return doc.positionAt(offset); const prefix = text!.slice(0, offset), lines = prefix.split(/\r\n|\r|\n/); return new vscode.Position(lines.length - 1, lines.at(-1)!.length); };
-                const range = new vscode.Range(pos(d.location.start), pos(d.location.end));
-                const item = new vscode.Diagnostic(range, d.message, d.severity === 'error' ? vscode.DiagnosticSeverity.Error : d.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information);
-                item.source = 'YepBD';
-                const a = grouped.get(d.location.uri) ?? [];
-                a.push(item);
-                grouped.set(d.location.uri, a);
-            } for (const [uri, ds] of grouped)
-        this.problems.set(vscode.Uri.parse(uri), ds); }
+                const item=new vscode.Diagnostic(new vscode.Range(pos(start),pos(end)),d.message,d.severity==='error'?vscode.DiagnosticSeverity.Error:d.severity==='warning'?vscode.DiagnosticSeverity.Warning:vscode.DiagnosticSeverity.Information);
+                item.source='YepBD';const list=grouped.get(uri)??[];list.push(item);grouped.set(uri,list);
+            }
+        }
+        for(const [uri,ds] of grouped)this.problems.set(vscode.Uri.parse(uri),ds);
+    }
     private history(s:Session){let h=s.history.get(s.module);if(!h){h={undo:[],redo:[]};s.history.set(s.module,h);}return h;}
     private changed(s:Session,before:Layout,reset=false){const h=this.history(s);h.undo.push(before);if(h.undo.length>40)h.undo.shift();h.redo=[];void this.store.persist(s.document.uri.toString());this.sendLayout(s,reset);}
     private sendLayout(s:Session,reset=false){this.post(s,{type:'layout',revision:s.revision,module:s.module,layout:this.layout(s),reset});}
@@ -215,10 +217,10 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         // The file may contain several modules or be awaiting a source refresh. Select the
         // matching module in the same editor, without changing its hierarchy/back stack.
         const revision=s.revision,context=await resolve(document),p=parseProject(context.sources,context.macros);
-        if(this.sessions.get(uri)!==s||!s.panels.size||s.revision!==revision||document.version!==version)return;
+        if(this.sessions.get(uri)!==s||!s.panels.size||s.revision!==revision||document.version!==version||document.offsetAt(editor.selection.active)!==offset)return;
         if(p.unreliableSources.has(uri))return;
-        const module=modulesIn(p,uri).find(name=>revealTarget(diagramDesign(analyze(p,uri,name)),uri,offset));
-        if(!module){void vscode.window.showInformationMessage('YepBD: no diagram object at the cursor.');return;}
+        const module=moduleAt(p,uri,offset);
+        if(!module||!revealTarget(diagramDesign(analyze(p,uri,module)),uri,offset)){void vscode.window.showInformationMessage('YepBD: no diagram object at the cursor.');return;}
         s.module=module;s.pendingReveal={offset,version,module};showExisting();this.schedule(s,0);
     }
     private async receive(s: Session, m: unknown, origin: vscode.WebviewPanel) {
@@ -276,15 +278,48 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
             if(s.revision!==m.revision||s.stale||doc.getText()!==s.sources.get(uri.toString()))return;
             await this.openDestination({uri,module:child.type},[...s.parents,{uri:s.document.uri,module:s.module}].slice(-50));
         }
+        else if(m.type==='exportLayout'||m.type==='importLayout'){
+            if(!vscode.workspace.isTrusted){void vscode.window.showWarningMessage('YepBD: layout sharing requires a trusted workspace');return;}
+            const revision=s.revision,module=s.module,design=this.projection(s.design);
+            const valid=()=>s.panels.has(origin)&&s.revision===revision&&s.module===module&&!s.stale&&vscode.workspace.isTrusted;
+            const filters={'YepBD Layout':['json']};
+            if(m.type==='exportLayout'){
+                if(!record(m.positions)||Object.keys(m.positions).length>10000)return;
+                const ids=new Set(design.nodes.map(n=>n.id));
+                const positions:Layout['positions']=Object.create(null);
+                for(const [id,p] of Object.entries(m.positions)){if(!ids.has(id)||!point(p))return;positions[id]=p;}
+                const content=writeLayout(design,l,positions);
+                const target=await vscode.window.showSaveDialog({filters,defaultUri:s.document.uri.with({path:s.document.uri.path.replace(/\.sv$/i,'')+layoutSuffix})});
+                if(!target||!valid())return;
+                if(target.scheme!=='file'||!target.path.toLowerCase().endsWith(layoutSuffix)){void vscode.window.showWarningMessage(`YepBD: choose a local ${layoutSuffix} file`);return;}
+                await vscode.workspace.fs.writeFile(target,new TextEncoder().encode(content));
+                void vscode.window.showInformationMessage('YepBD: layout exported.');
+            }else{
+                const chosen=await vscode.window.showOpenDialog({filters,canSelectMany:false,canSelectFolders:false,openLabel:'Import Layout'});
+                const target=chosen?.[0];if(!target||!valid())return;
+                if(target.scheme!=='file'||!target.path.toLowerCase().endsWith(layoutSuffix))throw Error(`Choose a local ${layoutSuffix} file`);
+                const stat=await vscode.workspace.fs.stat(target);if(stat.size>layoutLimit)throw Error('Layout exceeds the size limit');
+                const bytes=await vscode.workspace.fs.readFile(target);if(bytes.length>layoutLimit)throw Error('Layout exceeds the size limit');
+                const result=readLayout(new TextDecoder('utf-8',{fatal:true}).decode(bytes),design);
+                if(!valid())return;
+                const answer=await vscode.window.showWarningMessage(`Replace the visual layout of ${module}?`,{modal:true,detail:`${result.matched} matching settings; ${result.skipped} obsolete settings ignored. RTL is unchanged. Undo restores the previous layout.`},'Import');
+                if(answer!=='Import'||!valid())return;
+                const before=cloneLayout(this.layout(s));
+                s.metadata.modules[module]=result.layout;
+                this.changed(s,before,true);
+                void vscode.window.showInformationMessage(`YepBD: layout imported${result.skipped?` (${result.skipped} obsolete settings ignored)`:''}.`);
+            }
+        }
         else if(m.type==='export'&&typeof m.content==='string'&&(m.format==='svg'||m.format==='drawio')){
             if(!vscode.workspace.isTrusted)return;
-            const {format,content}=m;
+            const {format,content}=m,revision=s.revision;
+            const valid=()=>s.panels.has(origin)&&s.revision===revision&&!s.stale&&vscode.workspace.isTrusted;
             if(content.length>=5000000){void vscode.window.showWarningMessage('YepBD: export exceeds the 5 MB limit');return;}
             // Export is generated locally. Reject active/external markup before saving.
             if(format==='svg'&&(!content.startsWith('<svg')||/<\s*(?:script|foreignObject|iframe|image|use|a)\b|\son[a-z]+\s*=|(?:href|src)\s*=|url\s*\(/i.test(content)))return;
             if(format==='drawio'&&(!content.startsWith('<mxfile ')||!content.endsWith('</mxfile>')||/<(?!\/?(?:mxfile|diagram|mxGraphModel|root|mxCell|mxGeometry|mxPoint|Array|object)(?:\s|\/?>))/i.test(content)||/\s(?:href|src|link|on[a-z]+)\s*=|html=1;|(?:image|link)=https?:/i.test(content)))return;
             const target=await vscode.window.showSaveDialog({filters:format==='svg'?{SVG:['svg']}:{'draw.io':['drawio']},defaultUri:s.document.uri.with({path:s.document.uri.path.replace(/\.sv$/i,`.${format}`)})});
-            if(target&&vscode.workspace.isTrusted){
+            if(target&&valid()){
                 if(target.scheme!=='file'||!target.path.toLowerCase().endsWith(`.${format}`)){void vscode.window.showWarningMessage(`YepBD: choose a local .${format} export file`);return;}
                 await vscode.workspace.fs.writeFile(target,new TextEncoder().encode(content));
             }
@@ -296,7 +331,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
                 return;
             const revision = s.revision;
             const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(location.uri));
-            if (revision !== s.revision || s.stale || doc.getText() !== s.sources.get(location.uri))
+            if (revision !== s.revision || s.stale || doc.getText() !== s.sources.get(location.uri)||location.start<0||location.end<location.start||location.end>doc.getText().length)
                 return;
             const existing = vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === doc.uri.toString());
             const editor = await vscode.window.showTextDocument(doc, { viewColumn: existing?.viewColumn ?? vscode.ViewColumn.Beside, preserveFocus: false, preview: false });

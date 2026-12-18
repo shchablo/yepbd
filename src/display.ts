@@ -46,6 +46,16 @@ export function hiddenPorts(entries: ListEntry[], layout: Layout): Set<string> {
 
 import type { Endpoint, Net, Node, Port } from './model.js';
 export const rangesOverlap = (a:Endpoint,b:Endpoint) => !a.range || !b.range || a.range[0]<=b.range[1] && b.range[0]<=a.range[1];
+// Closed intervals. Intersection count = starts <= query.high minus ends < query.low.
+// This also handles whole-net endpoints as [-Infinity, Infinity], without enumerating bits.
+function overlapCounter(es:Endpoint[]):(e:Endpoint)=>number {
+    if(!es.length)return ()=>0;const first=es[0];
+    if(es.every(e=>e.range?.[0]===first.range?.[0]&&e.range?.[1]===first.range?.[1]))return e=>rangesOverlap(first,e)?es.length:0;
+    const starts=es.map(e=>e.range?.[0]??-Infinity).sort((a,b)=>a-b);
+    const ends=es.map(e=>e.range?.[1]??Infinity).sort((a,b)=>a-b);
+    const bound=(values:number[],x:number,inclusive:boolean)=>{let lo=0,hi=values.length;while(lo<hi){const mid=(lo+hi)>>>1;if(values[mid]<x||inclusive&&values[mid]===x)lo=mid+1;else hi=mid;}return lo;};
+    return e=>bound(starts,e.range?.[1]??Infinity,true)-bound(ends,e.range?.[0]??-Infinity,false);
+}
 export const drives = (e:Endpoint) => e.role==='driver'||e.role==='both';
 export type PortSide = 'left'|'right'|'bottom';
 export function portSide(p:Port):PortSide {return p.interfaceObject?'bottom':p.direction==='output'?'right':p.direction==='input'?'left':p.direction==='inout'?'bottom':p.displaySide??'bottom';}
@@ -75,8 +85,7 @@ export function inferVirtualSides(nodes:Node[],nets:Net[]):void {
         p.displaySide=side(conflict?0:v||hint);
         p.displayReason=conflict?'Conflicting direction evidence':v?reason:hint?'Port naming convention':'Direction cannot be determined';
     };
-    // Aggregate ordinary-net evidence once, rather than traversing a fan-out
-    // for every unknown endpoint. Subtraction excludes the port itself.
+    // Range-sensitive evidence: unrelated slices of the same bus must not vote.
     const evidenceOf=(e:Endpoint):[number,number]=>{const q=ports.get(e.port);
         if(e.role==='both'||e.role==='unknown'&&q?.direction==='inout')return [1,1];
         if(e.role==='driver'||e.role==='unknown'&&q?.direction==='output')return [1,0];
@@ -84,14 +93,16 @@ export function inferVirtualSides(nodes:Node[],nets:Net[]):void {
     const votes=new Map<string,[number,number]>();
     const add=(id:string,a:number,b:number)=>{if(ports.get(id)?.direction!=='unknown')return;const v=votes.get(id)??[0,0];v[0]+=a;v[1]+=b;votes.set(id,v);};
     for(const n of nets){
-        if(!n.endpoints.some(e=>ports.get(e.port)?.direction==='unknown'))continue;
+        const unknown=n.endpoints.filter(e=>ports.get(e.port)?.direction==='unknown');if(!unknown.length)continue;
         if(n.kind==='reference'){
             const first=n.endpoints[0];if(!first)continue;const [a,b]=evidenceOf(first);
-            for(const e of n.endpoints.slice(1)){const [c,d]=evidenceOf(e);add(first.port,c,d);add(e.port,a,b);}continue;
+            for(const e of n.endpoints.slice(1)){if(e.port===first.port||!rangesOverlap(e,first))continue;const [c,d]=evidenceOf(e);add(first.port,c,d);add(e.port,a,b);}continue;
         }
-        let a=0,b=0;const own=new Map<string,[number,number]>();
-        for(const e of n.endpoints){const [x,y]=evidenceOf(e),v=own.get(e.port)??[0,0];v[0]+=x;v[1]+=y;own.set(e.port,v);a+=x;b+=y;}
-        for(const [id,[x,y]] of own)add(id,a-x,b-y);
+        const drivers:Endpoint[]=[],consumers:Endpoint[]=[],own=new Map<string,Endpoint[]>();
+        for(const e of n.endpoints){const [a,b]=evidenceOf(e);if(a)drivers.push(e);if(b)consumers.push(e);if((a||b)&&ports.get(e.port)?.direction==='unknown'){const list=own.get(e.port)??[];list.push(e);own.set(e.port,list);}}
+        const countDrivers=overlapCounter(drivers),countConsumers=overlapCounter(consumers);
+        const ownCounters=new Map([...own].map(([id,es])=>[id,[overlapCounter(es.filter(e=>evidenceOf(e)[0])),overlapCounter(es.filter(e=>evidenceOf(e)[1]))] as const]));
+        for(const e of unknown){const self=ownCounters.get(e.port);add(e.port,countDrivers(e)-(self?.[0](e)??0),countConsumers(e)-(self?.[1](e)??0));}
     }
     for(const p of ports.values()){
         if(p.direction!=='unknown')continue;
@@ -194,18 +205,14 @@ export function diagramDesign(d:Design):Design {
         // Unused interface declaration members and contracted member-only nets
         // are not entries in the diagram. Ordinary standalone signals remain.
         if(!explicit.length&&(endpoints.some(e=>passive.has(e.port))||n.endpoints.some(e=>removed.has(e.port))||n.group))continue;
+        const bySide:Record<PortSide,Endpoint[]>={left:[],right:[],bottom:[]};
+        for(const q of explicit){const p=byPort.get(q.port);bySide[p?portSide(p):'bottom'].push(q);}
+        const counters=([['left','right'],['right','left'],['bottom','bottom']] as const).map(([source,target])=>({target,count:overlapCounter(bySide[source])}));
         for(const e of endpoints){
             used.add(e.port);
             if(!passive.has(e.port))continue;
             const signs=votes.get(e.port)??new Set<PortSide>();
-            for(const q of explicit){
-                if(!rangesOverlap(e,q))continue;
-                const p=byPort.get(q.port);
-                // Reverse the ordinary port's visual side; even when a hint is
-                // used, this is a projection only and never confirms a role.
-                const side=p?portSide(p):'bottom';
-                signs.add(side==='left'?'right':side==='right'?'left':'bottom');
-            }
+            for(const {target,count} of counters)if(count(e)>0)signs.add(target);
             votes.set(e.port,signs);
         }
         nets.push({...n,endpoints});
@@ -237,12 +244,25 @@ export function visibleNodes(d:Design,l:Layout):Node[]{
 
 // Resolve a text cursor only against the requested source and current semantic model.
 export function revealTarget(design:Design,uri:string,offset:number):{node:string}|{nodes:string[]}|{signal:string}|undefined {
-    const contains=(location:Location|undefined)=>location?.uri===uri&&location.start<=offset&&offset<=location.end;
+    // Source locations are half-open UTF-16 spans, just like VS Code ranges.
+    const contains=(location:Location|undefined)=>location?.uri===uri&&location.start<=offset&&offset<location.end;
     const nodes=design.nodes.filter(n=>n.kind==='instance'&&contains(n.location));
+    const entries=signalEntries(design),byPort=new Map<string,Set<string>>();
+    for(const e of entries)for(const p of e.ports){const keys=byPort.get(p)??new Set<string>();keys.add(e.key);byPort.set(p,keys);}
+    // A precise binding wins over its enclosing instance only if it identifies
+    // exactly one signal. Shared wildcard/generate spans must not pick a random net.
+    const candidates=nodes.flatMap(n=>n.ports.filter(p=>contains(p.location)&&(p.location.start>n.location.start||p.location.end<n.location.end)));
+    const keys=new Set(candidates.flatMap(p=>[...(byPort.get(p.id)??[])]));
+    if(candidates.length&&keys.size===1&&candidates.every(p=>byPort.get(p.id)?.size===1))return {signal:[...keys][0]};
     if(nodes.length>1)return {nodes:nodes.map(n=>n.id)};
     if(nodes.length===1)return {node:nodes[0].id};
-    const signal=signalEntries(design).find(i=>contains(i.location));
-    if(signal)return {signal:signal.key};
+    const matching=entries.filter(i=>contains(i.location));
+    if(matching.length===1)return {signal:matching[0].key};
+    // Several members can share the declaration span of a whole interface.
+    // Prefer its unique object attachment, never an arbitrary scalar member.
+    const objects=new Set(design.nets.filter(n=>n.kind==='interface').map(n=>maskKey('net',n.id)));
+    const whole=matching.filter(i=>objects.has(i.key));
+    if(whole.length===1)return {signal:whole[0].key};
     return undefined;
 }
 

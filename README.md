@@ -4,7 +4,7 @@
 
 YepBD turns existing SystemVerilog into interactive block diagrams directly in Visual Studio Code. Explore module hierarchy, trace connections and spot structural issues without leaving your editor.
 
-Works offline, keeps your RTL untouched and remembers your view automatically. No extra layout files in your project.
+Works offline, keeps your RTL untouched and remembers your view automatically. No automatic layout files in your project.
 
 ## Installation
 
@@ -18,8 +18,8 @@ Requires desktop Visual Studio Code 1.90 or later.
 
 Open a SystemVerilog (`.sv`) file, right-click in the editor and select **YepBD: Open Block Design**.
 
-- **Explore:** double-click a resolved instance to open its internal diagram. Use **Back** to return.
-- **Navigate:** right-click a block or port to jump to its RTL declaration or binding. Use **Reveal in Block Design** from the text editor to highlight an object in an already open diagram.
+- **Explore:** double-click a resolved instance to open its module definition diagram. Use **Back** to return. The definition view uses default module parameters, not a fully elaborated instance-specific hierarchy.
+- **Navigate:** right-click a block or port to jump to its RTL declaration or binding. Use **Reveal in Block Design** from the text editor to highlight an object in an already open diagram. A unique port binding selects its signal; ambiguous generated bindings select the corresponding instances.
 - **Trace:** select a signal to highlight its network, or use **Focus** on an instance to reduce distractions.
 - **Organize:** move blocks freely on the grid, or choose **Auto Layout** from the diagram's context menu. Connections update automatically.
 - **Filter:** use the bottom **Signals / Instances** panel to search, inspect and mask signals or entire instances. Right-click a block or a list entry and choose **Mask**. Restore hidden objects in the corresponding list using **Masked only** and **Unmask**. Disconnected instances and signals are masked automatically. Constants and explicit unresolved bindings stay visible for inspection. Use Unmask to keep an item visible even after refresh or reopening. Reset View State restores automatic masking. Masking changes only the view, not RTL or structural checks.
@@ -58,6 +58,12 @@ Modules bound to the same actual interface instance share one neutral connection
 ## Export
 
 Right-click the diagram background and choose **Export SVG** or **Export draw.io**. SVG is useful for documentation; draw.io provides editable blocks, ports and connections in separate layers. Both exports reflect the current view, instance masks and signal masks.
+
+## Share your layout
+
+Right-click the diagram background and choose **Export Layout** to save a `.yepbd-layout.json` file. Send it to a colleague or commit it to your project if you want to share a preferred view.
+
+To restore it, open the same module and choose **Import Layout**. Block positions, manual signal and instance masks (including Unmask overrides), and expanded/collapsed sections are restored. Confirm the replacement; Undo restores your previous preferences. New objects use automatic layout and obsolete settings are ignored. Connections are calculated from the recipient’s RTL. No absolute source paths or RTL contents are included. Import/export is explicit and requires a trusted workspace.
 
 ## Good to know
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.0 — correctness and navigation
+
+- Use strongly connected components and longest-path ranks on the visual flow graph. Keep neutral connections neutral. Exactly optimize the layer-pair crossing objective for layers of at most 10 nodes (within bounded small diagrams), with weighted same-layer span as a tie-breaker; align columns by the integer L1 median. Larger layers retain bounded barycentric sweeps.
+- Count directional evidence using actual intersecting packed intervals; preserve per-bit connectivity in the interval spanning forest. Reject reversed packed selections and invalid interface object identities; resolve compatible explicit modport views without treating incompatible views as verified.
+- Index formal bindings and interface declarations instead of repeatedly scanning them.
+- Reveal precise unique port bindings, handle wildcard and generated ambiguity, select the lexical module directly, and reject ambiguous same-file module definitions. Use half-open UTF-16 spans and indexed line positions. Invalidate outdated diagnostics and navigation/export requests on source changes. Diagnose truncated source discovery and reject malformed UTF-8.
+- Preserve the existing view, masks, portable layouts, SVG/draw.io exports, packaging workflow and zero runtime dependencies. The module-definition view still uses default parameters; full SystemVerilog elaboration remains out of scope.
+- Add independent brute-force and graph-invariant regression tests.
+
+## 1.8.2 — portable layouts
+
+- Export/import the current module layout as a versioned `.yepbd-layout.json` file, including displayed block positions, explicit masks and section overrides.
+- Validate module identity, matching object IDs, bounded grid coordinates and file size; ignore obsolete settings. Import replaces visual preferences with Undo support. RTL and routing remain source-driven.
+
 ## 1.8.1 — automatic isolation masks
 
 - Mask disconnected instances, open ports and nets without a drawable branch by default, based on the complete unmasked diagram graph. Preserve constants and explicit unresolved bindings.

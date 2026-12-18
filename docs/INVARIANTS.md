@@ -1,0 +1,31 @@
+# Mathematical invariants and boundaries
+
+YepBD's semantic model comes from supported RTL syntax. The visual projection, masks, placement and routing do not change that model. The following guarantees concern defined subproblems, not arbitrary SystemVerilog elaboration or a globally optimal diagram.
+
+## Interval connectivity and direction evidence
+
+Packed selections are closed integer intervals. Two selections overlap exactly when `a.low <= b.high && b.low <= a.high`. A whole-net endpoint is treated as an unbounded interval. With sorted starts and ends, the number intersecting `[l,h]` is `count(start <= h) - count(end < l)`: any interval ending before `l` necessarily starts before or at `h`. Two binary searches suffice, without iterating bits. Equal-range fan-out has a linear fast path. Votes exclude the same port and never become electrical direction declarations.
+
+The interval sweep sorts by left endpoint and retains a frontier whose right endpoint is maximal. Within a component, connect each interval to the frontier only when they overlap. For any particular bit `b`, if the newly visited interval contains `b` and some previous interval contains `b`, the frontier also contains `b`: its left endpoint is no larger than the new left endpoint and its right endpoint is at least that of every prior interval. By induction the forest preserves connectivity of endpoints containing each bit, not merely connectivity of the aggregate overlap graph. Sorting costs O(n log n); same-range fan-out is O(n). Distinct physical slices remain separate routing buckets.
+
+A whole-interface attachment is identified by its canonical static object path, not its type. Known modports are views of that object. The display's shared-object hyperedge has unknown electrical roles; it does not short scalar members together. Dynamic indices, unsupported nested paths and invalid selections are not verified object identities. Masks only filter this projection.
+
+## Placement
+
+Kosaraju's two traversals partition the visual flow graph into strongly connected components in O(V+E). Contracting them gives a DAG; longest-path relaxation in topological order ranks it (with a visual cap of 30). Feedback remains in the same component. This is placement, not a statement about temporal RTL behavior. Neutral edges contribute to ordering but not flow direction.
+
+For straight edges between two fixed ordered layers, crossings equal strict inversions of the target order after sorting the source order; ties at either endpoint do not count. A Fenwick tree counts these in O(E log E). This is a node-order proxy, not the actual number of orthogonal wire crossings. Barycentric sweeps retain the best evaluated ordering.
+
+For small layers (up to 10 nodes; bounded total diagram size), define C[u,v] as the crossing contribution when u precedes v, with all other layers fixed. Every ordering has cost equal to the sum of those pairwise contributions. The recurrence `D[S] = min over v in S of (D[S minus v] + sum of C[u,v] over u in S minus v)` follows by choosing the last vertex; induction on subset size proves the conditional optimum. Complexity O(k² 2^k), deliberately bounded. To break ties, the sum of same-layer edge spans equals the sum of edge-cut weights over proper prefixes, because an edge contributes once for each cut between its endpoints. This adds a second exact additive objective to the same recurrence. Each accepted layer change improves the lexicographic local objective.
+
+For fixed block orders, a whole-column vertical translation minimizes the sum of absolute differences between connected block centers at a median. Doubled coordinates keep half-cell centers integral; testing the neighboring integer shifts attains the discrete minimum. Two bounded coordinate-descent sweeps do not increase that center-distance objective. This is not a globally optimal placement or a guarantee of zero crossings.
+
+## Routing and navigation
+
+The existing bounded A* searches direction-aware grid states with nonnegative costs. For a fixed single-goal search with unchanged occupancy, Manhattan distance times the least possible step cost is admissible and consistent; if a goal is reached before budget exhaustion, the least-cost path in that search graph is found. Net-tree construction, route order, finite search bounds, and multi-net routing are heuristic. Impossible/unavailable routes are reported, not drawn through block bodies. Tests compare single-goal A* against independent Dijkstra and validate obstacle avoidance, terminals and separate routing groups.
+
+Source ranges are half-open UTF-16 intervals. A lexical module must be unique in the selected document. A binding is selected only when its matching projected signal is unique; otherwise generated/instance ambiguity is retained. The source snapshot, revision and offset bounds must agree before navigation. A line-start index locates closed-document diagnostics by binary search (CRLF, LF and CR supported). Old revisions cannot publish current-looking diagnostics. These checks are not a transactional snapshot of an entire external filesystem.
+
+## Verification
+
+`npm test` compares interval/range evidence with exhaustive enumeration, SCC ranks with transitive closure and longest-path relaxation, exact ordering with permutation enumeration, median alignment with integer enumeration, and routing with independent shortest-path tests. These are regression and property checks, not a formal proof of every line of implementation. Full SV type/sizing rules, preprocessing, dynamic references, instance-specific nested elaboration and some interface/array constructs remain outside the supported subset. The module-definition diagram uses its default parameters. Uncertain constructs must remain uncertain.

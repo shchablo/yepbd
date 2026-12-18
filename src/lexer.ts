@@ -6,6 +6,14 @@ export interface Token {
     end: number;
 }
 export function loc(source: Source, t: Token): Location { return { uri: source.uri, start: t.start, end: t.end }; }
+/** Immutable UTF-16 line index for unopened documents. CRLF counts as one
+ * newline; positions inside a newline are clamped to the preceding line end. */
+export function sourcePositionIndex(text:string):(offset:number)=>{line:number;character:number}{
+    const starts=[0],ends:number[]=[];
+    for(let i=0;i<text.length;i++)if(text[i]==='\r'||text[i]==='\n'){ends.push(i);if(text[i]==='\r'&&text[i+1]==='\n')i++;starts.push(i+1);}
+    ends.push(text.length);
+    return offset=>{if(!Number.isInteger(offset)||offset<0||offset>text.length)throw RangeError('Source offset outside snapshot');let lo=0,hi=starts.length;while(lo+1<hi){const mid=(lo+hi)>>>1;if(starts[mid]<=offset)lo=mid;else hi=mid;}return {line:lo,character:Math.min(offset,ends[lo])-starts[lo]};};
+}
 export function lex(source: Source): {
     tokens: Token[];
     diagnostics: Diagnostic[];

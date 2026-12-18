@@ -179,6 +179,10 @@ export type ToHost = {
 } | {
     type: 'masks'; revision: number; keys: string[]; masked: boolean;
 } | {
+    type: 'exportLayout'; revision: number; positions: Record<string, Point>;
+} | {
+    type: 'importLayout'; revision: number;
+} | {
     type: 'export';
     revision: number;
     format: 'svg' | 'drawio';

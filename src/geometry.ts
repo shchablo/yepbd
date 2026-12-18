@@ -34,27 +34,67 @@ export function layerCrossings(edges:ReadonlyArray<readonly [number,number]>):nu
         for(let i=k;i<tree.length;i+=i&-i)tree[i]++;seen++;}
     return total;
 }
-/** Deterministic flow layers; feedback edges are ignored only for placement. */
+/** Kosaraju SCCs, then longest paths in the condensation DAG (O(V+E)).
+ * Cyclic RTL is not arbitrarily broken into fake stages. The cap is visual only.
+ */
+export function flowRanks(ids:readonly string[],next:ReadonlyMap<string,ReadonlySet<string>>,cap=30):Map<string,number>{
+    const valid=new Set(ids),reverse=new Map(ids.map(id=>[id,[] as string[]]));
+    for(const id of ids)for(const v of next.get(id)??[])if(valid.has(v))reverse.get(v)!.push(id);
+    const seen=new Set<string>(),finished:string[]=[];
+    for(const root of ids){if(seen.has(root))continue;seen.add(root);
+        const stack:{id:string;edges:Iterator<string>}[]=[{id:root,edges:(next.get(root)??[])[Symbol.iterator]()}];
+        while(stack.length){const top=stack.at(-1)!,edge=top.edges.next();if(edge.done){finished.push(top.id);stack.pop();continue;}
+            if(valid.has(edge.value)&&!seen.has(edge.value)){seen.add(edge.value);stack.push({id:edge.value,edges:(next.get(edge.value)??[])[Symbol.iterator]()});}}
+    }
+    const component=new Map<string,number>(),groups:string[][]=[];
+    for(const root of finished.reverse()){if(component.has(root))continue;const c=groups.length,group=[root];component.set(root,c);
+        for(let i=0;i<group.length;i++)for(const p of reverse.get(group[i])!)if(!component.has(p)){component.set(p,c);group.push(p);}groups.push(group);}
+    // Kosaraju's second traversal yields components in topological order.
+    const ranks=new Array<number>(groups.length).fill(0);
+    for(let i=0;i<groups.length;i++)for(const u of groups[i])for(const v of next.get(u)??[]){const j=component.get(v);if(j!==undefined&&j!==i)ranks[j]=Math.min(cap,Math.max(ranks[j],ranks[i]+1));}
+    return new Map(ids.map(id=>[id,ranks[component.get(id)!]]));
+}
+/** Exact linear ordering for a bounded layer. C[u][v] is the number of
+ * crossings caused by putting u before v while all other layers stay fixed.
+ * Optimal substructure: append v to S\{v}, charging every preceding u once.
+ */
+export function minimumLayerOrder(cost:readonly (readonly number[])[],weights?:readonly (readonly number[])[]):number[]{
+    const n=cost.length;if(n>10)throw Error('Exact layer optimization is bounded to 10 nodes');
+    const size=1<<n,dp=new Float64Array(size).fill(Infinity),span=new Float64Array(size).fill(Infinity),cut=new Float64Array(size),last=new Int8Array(size);dp[0]=span[0]=0;
+    // Sum of cut weights over prefixes equals the sum of same-layer edge spans.
+    if(weights){const degree=weights.map(row=>row.reduce((a,b)=>a+b,0));for(let s=1;s<size;s++){const v=31-Math.clz32(s&-s),rest=s^(1<<v);let value=cut[rest]+degree[v];for(let u=0;u<n;u++)if(rest&(1<<u))value-=2*weights[u][v];cut[s]=value;}}
+    for(let s=1;s<size;s++)for(let v=0;v<n;v++){if(!(s&(1<<v)))continue;const rest=s^(1<<v);let value=dp[rest];
+        for(let u=0;u<n;u++)if(rest&(1<<u))value+=cost[u][v];
+        const length=span[rest]+cut[s];
+        if(value<dp[s]||value===dp[s]&&length<span[s]){dp[s]=value;span[s]=length;last[s]=v;}}
+    const result:number[]=[];for(let s=size-1;s;){const v=last[s];result.push(v);s^=1<<v;}return result.reverse();
+}
+/** An integer median shift minimizes sum |2*shift - offset|. Offsets are
+ * doubled center distances, so half-cell centers remain exact integers. */
+export function medianShift(offsets:readonly number[]):number{
+    if(!offsets.length)return 0;const sorted=[...offsets].sort((a,b)=>a-b),lo=sorted[(sorted.length-1)>>1],hi=sorted[sorted.length>>1];
+    const score=(d:number)=>offsets.reduce((sum,o)=>sum+Math.abs(2*d-o),0);let best=0,value=score(0);
+    for(const d of [Math.floor(lo/2),Math.ceil(lo/2),Math.floor(hi/2),Math.ceil(hi/2)]){const v=score(d);if(v<value||v===value&&Math.abs(d)<Math.abs(best)){best=d;value=v;}}
+    return best;
+}
+/** Deterministic flow layers. Neutral edges contribute to ordering, not direction. */
 export function automaticPositions(design:Design,nodes:Node[],layout:Layout,sizes:Map<string,{w:number;h:number}>):Map<string,Point>{
-    const ids=new Set(nodes.map(n=>n.id)),byId=new Map(nodes.map(n=>[n.id,n])),ports=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const))),next=new Map<string,Set<string>>(),incoming=new Map(nodes.map(n=>[n.id,0])),rank=new Map(nodes.map(n=>[n.id,0]));
+    const ids=new Set(nodes.map(n=>n.id)),byId=new Map(nodes.map(n=>[n.id,n])),ports=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const))),next=new Map<string,Set<string>>(),edges:[string,string][]=[];
     for(const net of design.nets){if(isMasked(layout,maskKey('net',net.id)))continue;for(const pair of visiblePairs(net,ids)){
         let [a,b]=pair;
+        if(a.node!==b.node)edges.push([a.node,b.node]);
         // Source-reference ordering is not semantic direction. Follow visual sides for placement only.
         const ap=ports.get(a.port),bp=ports.get(b.port),visual=net.kind==='reference'||!drives(a)&&!drives(b);
         if(visual&&ap&&bp&&portSide(ap)==='left'&&portSide(bp)==='right')[a,b]=[b,a];
         const visualFlow=visual&&ap&&bp&&portSide(ap)!=='bottom'&&portSide(bp)!=='bottom'&&portSide(ap)!==portSide(bp);
         if(a.node===b.node||byId.get(b.node)?.kind==='top'||!drives(a)&&!visualFlow)continue;
-        const targets=next.get(a.node)??new Set<string>();if(!targets.has(b.node)){targets.add(b.node);incoming.set(b.node,(incoming.get(b.node)??0)+1);}next.set(a.node,targets);
+        const targets=next.get(a.node)??new Set<string>();targets.add(b.node);next.set(a.node,targets);
     }}
-    const remaining=new Set(ids),queue=nodes.filter(n=>!incoming.get(n.id)).map(n=>n.id);let cursor=0;
-    while(remaining.size){
-        // If a cycle has no ready node, break at the earliest remaining declaration.
-        const id=cursor<queue.length?queue[cursor++]:remaining.values().next().value!;if(!remaining.delete(id))continue;
-        for(const target of next.get(id)??[]){if(!remaining.has(target))continue;rank.set(target,Math.min(30,Math.max(rank.get(target)??0,(rank.get(id)??0)+1)));incoming.set(target,incoming.get(target)!-1);if(!incoming.get(target))queue.push(target);}
-    }
+    const rank=flowRanks(nodes.map(n=>n.id),next);
     const columns=new Map<number,Node[]>();for(const n of nodes){const r=rank.get(n.id)??0,col=columns.get(r)??[];col.push(n);columns.set(r,col);}
-    const predecessors=new Map<string,string[]>(),successors=new Map<string,string[]>(),edges:[string,string][]=[];
-    for(const [a,targets] of next)for(const b of targets){(predecessors.get(b)??predecessors.set(b,[]).get(b)!).push(a);(successors.get(a)??successors.set(a,[]).get(a)!).push(b);edges.push([a,b]);}
+    const predecessors=new Map<string,string[]>(),successors=new Map<string,string[]>(),adjacent=new Map<string,string[]>();
+    const add=(m:Map<string,string[]>,a:string,b:string)=>{const list=m.get(a)??[];list.push(b);m.set(a,list);};
+    for(let [a,b] of edges){add(adjacent,a,b);add(adjacent,b,a);if(rank.get(a)!>rank.get(b)!)[a,b]=[b,a];if(rank.get(a)===rank.get(b))continue;add(predecessors,b,a);add(successors,a,b);}
     const ordered=[...columns].sort(([a],[b])=>a-b);
     const score=()=>{const order=new Map(ordered.flatMap(([r,col])=>col.map((n,i)=>[n.id,{r,i}] as const))),groups=new Map<string,[number,number][]>();
         for(const [a,b] of edges){let u=order.get(a)!,v=order.get(b)!;if(u.r===v.r)continue;if(u.r>v.r)[u,v]=[v,u];const k=`${u.r},${v.r}`,list=groups.get(k)??[];list.push([u.i,v.i]);groups.set(k,list);}
@@ -77,7 +117,30 @@ export function automaticPositions(design:Design,nodes:Node[],layout:Layout,size
         const value=score();if(value<bestScore){bestScore=value;best=ordered.map(([,col])=>[...col]);}
     }
     for(let i=0;i<ordered.length;i++)ordered[i][1]=best[i];
-    const out=new Map<string,Point>();let x=0;for(const [,col] of ordered){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+4;maxW=Math.max(maxW,size.w);}x+=maxW+8;}return out;
+    // Exact conditional optimum of the same crossing objective for small
+    // layers; each accepted change is non-increasing. Large layers keep sweeps.
+    // Edges sharing a remote endpoint do not cross (strict inversion).
+    if(edges.length<=10000&&nodes.length<=500)for(let pass=0;pass<2;pass++){
+        const indices=pass===0?ordered.map((_,i)=>i):ordered.map((_,i)=>i).reverse();
+        for(const i of indices){const [r,col]=ordered[i];if(col.length<2||col.length>10)continue;
+            const order=new Map(ordered.flatMap(([level,ns])=>ns.map((n,j)=>[n.id,{level,j}] as const)));
+            const groups=col.map(n=>{const m=new Map<number,number[]>();for(const peer of adjacent.get(n.id)??[]){const q=order.get(peer)!;if(q.level===r)continue;const list=m.get(q.level)??[];list.push(q.j);m.set(q.level,list);}for(const list of m.values())list.sort((a,b)=>a-b);return m;});
+            const cost=groups.map((u,a)=>groups.map((v,b)=>{if(a===b)return 0;let count=0;for(const [level,left] of u){const right=v.get(level);if(!right)continue;let j=0;for(const p of left){while(j<right.length&&right[j]<p)j++;count+=j;}}return count;}));
+            const local=new Map(col.map((n,j)=>[n.id,j] as const)),weights=col.map(n=>{const row=new Array<number>(col.length).fill(0);for(const peer of adjacent.get(n.id)??[]){const j=local.get(peer);if(j!==undefined)row[j]++;}return row;});
+            const value=(sequence:number[])=>{let crossings=0,length=0;for(let i=0;i<sequence.length;i++)for(let j=0;j<i;j++){crossings+=cost[sequence[j]][sequence[i]];length+=weights[sequence[j]][sequence[i]]*(i-j);}return [crossings,length];};
+            const original=col.map((_,j)=>j),candidate=minimumLayerOrder(cost,weights),a=value(original),b=value(candidate);
+            if(b[0]<a[0]||b[0]===a[0]&&b[1]<a[1])ordered[i][1]=candidate.map(j=>col[j]);
+        }
+    }
+    const out=new Map<string,Point>();let x=0;for(const [,col] of ordered){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+4;maxW=Math.max(maxW,size.w);}x+=maxW+8;}
+    // Coordinate descent on the vertical L1 distance between block centers:
+    // shift a whole column by an integer median, without changing its order
+    // or clearance. The first column is fixed to prevent arbitrary drift.
+    for(let pass=0;pass<2;pass++)for(let i=pass?ordered.length-1:1;pass?i>=1:i<ordered.length;i+=pass?-1:1){const [level,col]=ordered[i],offsets:number[]=[];
+        for(const n of col)for(const peer of adjacent.get(n.id)??[]){if(rank.get(peer)===level)continue;offsets.push(2*(out.get(peer)!.y-out.get(n.id)!.y)+sizes.get(peer)!.h-sizes.get(n.id)!.h);}
+        const shift=medianShift(offsets);if(shift)for(const n of col)out.get(n.id)!.y+=shift;
+    }
+    return out;
 }
 const directions=[{x:1,y:0},{x:0,y:1},{x:-1,y:0},{x:0,y:-1}];
 const outward=(a:Anchor)=>a.side===2?1:a.side===1?0:2;
