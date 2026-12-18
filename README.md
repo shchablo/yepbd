@@ -41,7 +41,7 @@ Try the bundled example design to get familiar with the interface.
 
 A crossing without a junction dot does not indicate a connection. Hover over a port or wire for details.
 
-Modules bound to the same actual interface instance share one neutral connection below their blocks. Different instances of the same interface type stay separate. Interface members are hidden unless explicitly accessed through an ordinary signal port or procedural logic. Those member connections remain independent, on the matching left or right side where direction evidence is consistent. Unresolved directions stay below.
+Modules bound to the same actual interface instance share one neutral connection below their blocks. Nested instances and constant-index array elements (for example, `vif.channels[0].bfm`) have their own connections; parent objects and sibling elements are never merged. If the nested declaration cannot be resolved, an explicit static reference is still shown as unverified. Different instances of the same interface type stay separate. Interface members are hidden unless explicitly accessed through an ordinary signal port or procedural logic. Those member connections remain independent, on the matching left or right side where direction evidence is consistent. Unresolved directions stay below.
 
 ## Shortcuts
 

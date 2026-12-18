@@ -19,8 +19,10 @@ const texts=[
  'module top; missing b(); missing u(.vif(b)); missing v(.p(b)); missing s(.clk(b.clk)); endmodule',
  prefix+'module c(bus.p p); endmodule module top; bus b(); c u(b), v(b), w(b), x(b); endmodule'
 ];
-const fixtures=texts.map(text=>{
- const design=diagramDesign(analyze(parseProject([{uri,text}]),uri,'top')),layout=emptyLayout(),effective=applyMaskDefaults(layout,automaticMaskKeys(design)),ids=new Set(visibleNodes(design,effective).map(n=>n.id));
+const tb=fs.readFileSync(path.join(__dirname,'fixtures/yep_sig_bfm_tb_top.sv'),'utf8'),defs=fs.readFileSync(path.join(__dirname,'fixtures/yep_sig_stub_defs.sv'),'utf8');
+const specs=[...texts.map(text=>({text,defs:'',module:'top'})),...['',defs,defs.replace('  yep_bfm_vif bfm();',''),defs.replace(/module yep_sig_txt_data_source[\s\S]*?endmodule/,'')].map(defs=>({text:tb,defs,module:'yep_sig_bfm_tb_top'}))];
+const fixtures=specs.map(({text,defs,module})=>{
+ const design=diagramDesign(analyze(parseProject([{uri,text},{uri:'file:///stub.sv',text:defs}]),uri,module)),layout=emptyLayout(),effective=applyMaskDefaults(layout,automaticMaskKeys(design)),ids=new Set(visibleNodes(design,effective).map(n=>n.id));
  const branches=design.nets.filter(n=>!isMasked(effective,maskKey('net',n.id))).reduce((sum,n)=>sum+visiblePairs(n,ids).length,0);
  return {design,layout,branches};
 });
@@ -46,8 +48,8 @@ window.addEventListener('load',()=>{
  const result=document.createElement('pre');result.id='smoke-result';document.body.append(result);
  try{
  for(const f of fixtures){
-  current=structuredClone(f);revision++;emit({type:'design',revision,design:current.design,layout:current.layout,modules:['top'],stale:false});
-  verify(q('.net-hit').length===f.branches,'initial routes '+q('.net-hit').length+'/'+f.branches);branches+=f.branches;
+  current=structuredClone(f);revision++;emit({type:'design',revision,design:current.design,layout:current.layout,modules:[current.design.module],stale:false});
+  verify(q('.net-hit').length===f.branches,'initial routes fixture '+revision+': '+q('.net-hit').length+'/'+f.branches);branches+=f.branches;
   const before=snapshot(),bottom=()=>q('.section-label').filter(t=>t.firstChild.textContent.includes('Interfaces'));
   const count=bottom().length;verify(count>0,'no bottom section');
   // Each individual section, all sections together, then restore.
@@ -59,7 +61,7 @@ window.addEventListener('load',()=>{
   for(let i=count-1;i>=0;i--){bottom()[i].dispatchEvent(new MouseEvent('click',{bubbles:true}));verify(snapshot()===before,'expand changed routes/geometry');}
   // Side/parameter sections may move anchors, but every branch must still render.
   const sides=()=>q('.section-label').filter(t=>/^[▾▸] (Inputs|Outputs|Signals|Parameters)$/.test(t.firstChild.textContent));
-  for(let i=0;i<sides().length;i++){sides()[i].dispatchEvent(new MouseEvent('click',{bubbles:true}));verify(q('.net-hit').length===f.branches,'side collapse lost a route');sides()[i].dispatchEvent(new MouseEvent('click',{bubbles:true}));verify(q('.net-hit').length===f.branches,'side expand lost a route');}
+  for(let i=0;i<sides().length;i++){sides()[i].dispatchEvent(new MouseEvent('click',{bubbles:true}));verify(q('.net-hit').length===f.branches,'side collapse lost a route, fixture '+revision+' section '+i);sides()[i].dispatchEvent(new MouseEvent('click',{bubbles:true}));verify(q('.net-hit').length===f.branches,'side expand lost a route, fixture '+revision+' section '+i);}
  }
  result.textContent='PASS '+fixtures.length+' diagrams, '+branches+' branches, '+checks+' assertions';
  }catch(e){result.textContent='FAIL '+e.stack;}

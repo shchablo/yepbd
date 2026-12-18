@@ -795,52 +795,98 @@ export function analyze(project: Project, uri: string, module: string): Design {
     const pendingObjectBindings:{node:Node;name:string;location:Location;exp:Token[];ports:string[]}[]=[];
     for(const p of externalInterfaces.values())addOwner(top,p.name,p.name,!unique(p.interfaceType!)||!!p.modport&&!unique(p.interfaceType!)?.modports.has(p.modport),p.location);
     for(const inst of d.instances){const node=instanceNodes.get(inst.name);if(node?.interfaceInstance)addOwner(node,inst.name,inst.name,!!inst.dimensions?.length);}
+    // Resolve only the hierarchy actually requested by a binding. Index each
+    // encountered scope once per constant environment, without expanding its
+    // entire recursive instance tree or treating a scalar field as an object.
+    const childScopes=new Map<string,{instances:Map<string,Instance|null>;decls:Map<string,Decl|null>;partial:boolean}>();
+    function childScope(def:Definition,values:Map<string,number>){
+        const key=stable(def.name,JSON.stringify([...values].sort(([a],[b])=>a.localeCompare(b))));
+        let result=childScopes.get(key);if(result)return result;
+        const elaborated=elaborateGenerate(def,values,[]),instances=new Map<string,Instance|null>(),decls=new Map<string,Decl|null>();
+        for(const i of elaborated.instances)instances.set(i.name,instances.has(i.name)?null:i);
+        for(const p of [...elaborated.ports,...elaborated.signals])decls.set(p.name,decls.has(p.name)?null:p);
+        result={instances,decls,partial:elaborated.uncertain};childScopes.set(key,result);return result;
+    }
     function interfaceIdentity(exp:Token[],typed:boolean):{object:string;uncertain:boolean;view?:string}|undefined{
         // Escaped hierarchical names cannot safely be reconstructed by joining dots.
         if(exp.length>1&&exp.some(t=>t.text.startsWith('\\')))return;
         const paths=pathPrefixes(exp),last=paths.at(-1);
-        if(!last||last.next!==exp.length||paths.some(p=>decls.has(p.name)))return;
-        if(!paths.some(p=>externalInterfaces.has(p.name)||instanceNodes.has(p.name)))return;
-        // Prefer the longest real scope (generated instance names can contain dots/indices).
-        const actual=[...paths].reverse().find(p=>externalInterfaces.has(p.name)||instanceNodes.has(p.name))!;
-        const node=instanceNodes.get(actual.name),external=externalInterfaces.get(actual.name);
-        // A known modport selects a view of the same interface object, not another object.
-        const def=unique(node?.interfaceInstance?node.type:external?.interfaceType??'');
-        const preceding=paths.at(-2);
-        const selectedModport=!!preceding&&exp[preceding.next]?.text==='.'&&def?.kind==='interface'&&def.modports.has(exp[preceding.next+1]?.text);
-        const object=selectedModport?preceding!.name:last.name;
-        const whole=object===actual.name;
-        const objectPath=selectedModport?paths.slice(0,-1):paths;
-        const suffix=objectPath.slice(objectPath.indexOf(actual)+1);
-        const dims=instanceDeclarations.get(actual.name)?.dimensions??[];
-        // A declared interface is either the scalar object or a statically
-        // selected array element. Do not invent nested objects or out-of-range
-        // elements. Unresolved root types retain explicitly typed references.
-        const arrayElement=!!dims.length&&suffix.length===dims.length&&suffix.every((p,i)=>{
-            const previous=i?suffix[i-1]:actual;
-            if(exp[previous.next]?.text!=='[')return false;
-            const index=integer(group(exp,previous.next).inner,env),sides=split(dims[i],':');
-            if(index===undefined)return false;
-            if(sides.length===1){const size=integer(sides[0],env);return size!==undefined&&index>=0&&index<size;}
-            if(sides.length!==2)return false;
-            const a=integer(sides[0],env),b=integer(sides[1],env);return a!==undefined&&b!==undefined&&index>=Math.min(a,b)&&index<=Math.max(a,b);
-        });
-        if(node?.interfaceInstance||external){if(whole?dims.length>0:!arrayElement)return;}
-        else if(!node?.unresolved)return;
-        if(!typed&&!owners.has(object)&&!(whole||arrayElement))return;
-        const uncertain=!whole||!!node?.unresolved||!!(external?.modport&&selectedModport&&external.modport!==exp[preceding!.next+1].text);
-        if(!owners.has(object))addOwner(node??top,whole?(node?.name??actual.name):object,object,uncertain||!node?.interfaceInstance&&!external);
-        return {object,uncertain:uncertain||owners.get(object)!.uncertain,view:selectedModport?exp[preceding!.next+1].text:external?.modport};
+        if(!last||last.next!==exp.length||paths.some(p=>decls.has(p.name)&&!decls.get(p.name)?.interfaceType))return;
+        const actual=[...paths].reverse().find(p=>externalInterfaces.has(p.name)||instanceNodes.has(p.name));
+        if(!actual)return;
+        const node=instanceNodes.get(actual.name),external=externalInterfaces.get(actual.name),root=instanceDeclarations.get(actual.name);
+        let cursor=paths.indexOf(actual),def=unique(node?.type??external?.interfaceType??''),view=external?.modport;
+        let values=def?envFor(def,root?.overrides??[],env):env,dimensionEnv=env,dims=root?.dimensions??[];
+        let uncertain=!def||!!root&&!!def&&invalidOverrides(def,root.overrides,env);
+        let proven=def?.kind==='interface',unknownPath=false;
+        for(;;){
+            // Select every dimension in the declaration's parent constant environment.
+            // Unknown bounds are not proof of an invalid index; keep the exact path uncertain.
+            for(const dim of dims){
+                if(exp[paths[cursor].next]?.text!=='[')return;
+                const index=integer(group(exp,paths[cursor].next).inner,env),sides=split(dim,':');
+                if(index===undefined||sides.length>2)return;
+                const a=integer(sides[0],dimensionEnv),b=sides.length===2?integer(sides[1],dimensionEnv):undefined;
+                if(sides.length===1){if(index<0||a!==undefined&&index>=a)return;if(a===undefined)uncertain=true;}
+                else if(a!==undefined&&b!==undefined){if(index<Math.min(a,b)||index>Math.max(a,b))return;}
+                else uncertain=true;
+                cursor++;
+            }
+            if(cursor===paths.length-1)break;
+            if(exp[paths[cursor].next]?.text!=='.')return;
+            if(!def){unknownPath=true;uncertain=true;cursor=paths.length-1;break;}
+            const nextName=exp[paths[cursor].next+1]?.text;
+            // A modport is a view of the current object, not another child.
+            if(def.kind==='interface'&&def.modports.has(nextName)){
+                if(cursor+1!==paths.length-1)return;
+                if(view&&view!==nextName)uncertain=true;
+                view=nextName;break;
+            }
+            const scope=childScope(def,values),prefix=paths[cursor].name+'.';
+            const child=paths.slice(cursor+1).reverse().find(p=>{
+                const name=p.name.slice(prefix.length);return scope.instances.has(name)||scope.decls.has(name);
+            });
+            if(!child){
+                if(!scope.partial)return;
+                unknownPath=true;uncertain=true;cursor=paths.length-1;break;
+            }
+            const name=child.name.slice(prefix.length),inst=scope.instances.get(name),decl=scope.decls.get(name);
+            // Ambiguous declarations and known scalar members never become object identities.
+            if(scope.instances.has(name)&&scope.decls.has(name)||inst===null||decl===null||decl&&!decl.interfaceType)return;
+            if(!inst&&!decl)return;
+            cursor=paths.indexOf(child);dimensionEnv=values;dims=inst?.dimensions??[];
+            def=unique(inst?.type??decl?.interfaceType??'');
+            values=def?envFor(def,inst?.overrides??[],dimensionEnv):dimensionEnv;
+            view=decl?.modport;proven=def?.kind==='interface';
+            // Nested formal ports are aliases; their actual physical identity is not elaborated.
+            uncertain||=!def||!!decl||!!inst&&!!def&&invalidOverrides(def,inst.overrides,dimensionEnv);
+        }
+        const object=paths[cursor].name,whole=object===actual.name;
+        if(!unknownPath&&def&&def.kind!=='interface')return;
+        // An unknown nested path needs typed evidence or a previously identified
+        // exact object. Never identify siblings merely by a common prefix.
+        if(!typed&&!owners.has(object)&&!proven&&!whole)return;
+        if(unknownPath&&!typed&&!owners.has(object))return;
+        uncertain||=!whole||unknownPath;
+        if(!owners.has(object))addOwner(node??top,whole?(node?.name??actual.name):node?object.slice(actual.name.length).replace(/^\./,''):object,object,uncertain);
+        return {object,uncertain:uncertain||owners.get(object)!.uncertain,view};
     }
     function interfaceBinding(node:Node,name:string,location:Location,exp:Token[],ports:string[],typed:boolean,mismatch=false){
         const identity=interfaceIdentity(exp,typed);
-        if(typed||identity)interfaceAttachments.push({node:node.id,name,location,object:identity?.object,expression:exp.length?bindText(exp):undefined,uncertain:mismatch||!identity||identity.uncertain||!typed,ports});
+        if(typed||identity){
+            // Even when the interface type/path cannot be proven, retain a
+            // literal static source reference to its enclosing object in the
+            // visual projection. It is not a verified interface hyperedge.
+            const ref=typed&&!identity?objectReference(exp):undefined,owner=ref?(instanceNodes.get(ref.root)??top):undefined;
+            const fallback=ref&&owner&&owner!==node?{node:owner.id,path:ref.path,name:owner===top?ref.path:ref.path===ref.root?ref.root:ref.path.slice(ref.root.length).replace(/^\./,''),location:owner.location}:undefined;
+            interfaceAttachments.push({node:node.id,name,location,object:identity?.object,expression:exp.length?bindText(exp):undefined,uncertain:mismatch||!identity||identity.uncertain||!typed,ports,fallback});
+        }
         else pendingObjectBindings.push({node,name,location,exp,ports});
     }
     function objectReference(ts: Token[]): { root: string; path: string; key: string } | undefined {
         const prefixes=pathPrefixes(ts),complete=prefixes.at(-1);
         if(!complete||complete.next!==ts.length)return;
-        const root=prefixes.reverse().find(p=>instanceNodes.has(p.name));
+        const root=prefixes.reverse().find(p=>instanceNodes.has(p.name)||externalInterfaces.has(p.name));
         if(!root)return;
         const path=ts.some(t=>t.text.startsWith('\\'))?bindText(ts):complete.name;
         // Canonical static paths also unify a generated local reference with the same
@@ -851,13 +897,13 @@ export function analyze(project: Project, uri: string, module: string): Design {
     function linkReference(node: Node, port: Port, ts: Token[]) {
         const ref = objectReference(ts);
         if (!ref) return;
-        const root = instanceNodes.get(ref.root)!;
+        const root = instanceNodes.get(ref.root)??top;
         if (root === node) return;
         port.reference = ref.path;
         let n = referenceNets.get(ref.key);
         if (!n) {
             const existing = root.ports.find(p=>p.referenceOnly&&p.reference===ref.path);
-            const anchor: Port = existing ?? { id: stable(root.id, 'reference', ref.key), name: ref.path===ref.root ? ref.root : ref.path.slice(ref.root.length).replace(/^\./, ''), direction: 'unknown', status: 'unknown', location: root.location, reference: ref.path, referenceOnly: true };
+            const anchor: Port = existing ?? { id: stable(root.id, 'reference', ref.key), name: root===top||ref.path===ref.root ? ref.path : ref.path.slice(ref.root.length).replace(/^\./, ''), direction: 'unknown', status: 'unknown', location: root.location, reference: ref.path, referenceOnly: true };
             if(!existing)root.ports.push(anchor);
             n = { id: stable(module, 'reference', ref.key), name: ref.path, kind: 'reference', group: ref.root, location: port.location, uncertain: true, endpoints: [{node: root.id, port: anchor.id, role: 'unknown'}] };
             referenceNets.set(ref.key, n);

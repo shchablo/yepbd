@@ -86,6 +86,8 @@ export interface InterfaceAttachment {
     location: Location;
     uncertain: boolean;
     owner?: boolean;
+    /** Explicit static path whose target is not proven to be an interface object. */
+    fallback?: { node: string; path: string; name: string; location: Location };
     /** Electrical member/placeholder ports replaced only in the visual projection. */
     ports: string[];
 }

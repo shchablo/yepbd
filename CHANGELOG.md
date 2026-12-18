@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.2 — nested interface bindings
+
+- Walk explicit static object paths through nested instances, constant-index arrays (including multiple dimensions), supported generate scopes and declared modport views. Preserve exact object identities, not common path prefixes.
+- Keep an explicit neutral source-reference connection for a typed interface binding whose nested target cannot be proven. Invalid paths are not promoted to interface identities; dynamic selections remain unresolved.
+- Preserve independent parent, child, sibling and scalar-member connections, masks, source navigation and collapsed sections.
+- Add the supplied BFM testbench as a regression fixture with structural test doubles and missing-definition variants.
+
 ## 1.9.1 — stable interface connections
 
 - Collapse bottom sections without changing their block footprint, individual pins, shared interface identities or routes. Masks remain independent.

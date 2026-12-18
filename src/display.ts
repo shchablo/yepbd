@@ -223,20 +223,31 @@ export function diagramDesign(d:Design):Design {
         const sides=votes.get(p.id)??new Set<PortSide>();
         return [{...p,direction:'unknown' as const,displaySide:sides.size===1?[...sides][0]:'bottom' as const,displayReason:'Interface member tap: opposite of consistently resolved or inferred scalar port side'}];
     });
-    const objects=new Map<string,Net>(),visualIds=new Set(nodes.flatMap(n=>n.ports.map(p=>p.id)));
+    const objects=new Map<string,Net>(),fallbacks=new Map<string,Net>(),visualIds=new Set(nodes.flatMap(n=>n.ports.map(p=>p.id)));
     for(const a of attachments){
         const node=byNode.get(a.node);if(!node)continue;
         const id=JSON.stringify([node.id,'interface-object',a.name,a.object??'']);
         if(visualIds.has(id))continue;visualIds.add(id);
         const p:Port={id,name:a.name,location:a.location,direction:'unknown',status:a.object?(a.uncertain?'unknown':'connected'):a.expression?'unknown':'open',reference:a.expression??a.object,referenceOnly:!!a.owner,interfaceObject:true,displayReason:'Whole interface / object binding; member directions are not shown'};
         node.ports.push(p);
-        if(a.object===undefined)continue;
+        if(a.object===undefined){
+            const f=a.fallback;if(!f)continue;
+            const owner=byNode.get(f.node);if(!owner)continue;
+            const key=JSON.stringify([f.node,f.path]),ownerPort=JSON.stringify([f.node,'interface-reference',f.path]);
+            let n=fallbacks.get(key);
+            if(!n){
+                if(!visualIds.has(ownerPort)){visualIds.add(ownerPort);owner.ports.push({id:ownerPort,name:f.name,location:f.location,direction:'unknown',status:'unknown',reference:f.path,referenceOnly:true,interfaceObject:true,displayReason:'Unverified typed interface source reference'});}
+                n={id:JSON.stringify([d.module,'interface-reference',f.node,f.path]),name:f.path,group:f.path,location:a.location,kind:'reference',uncertain:true,endpoints:[{node:f.node,port:ownerPort,role:'unknown'}]};
+                fallbacks.set(key,n);
+            }
+            n.endpoints.push({node:a.node,port:id,role:'unknown'});continue;
+        }
         let n=objects.get(a.object);
         if(!n){n={id:JSON.stringify([d.module,'interface-object',a.object]),name:a.object,group:a.object,location:a.location,kind:'interface',uncertain:false,endpoints:[]};objects.set(a.object,n);}
         n.uncertain||=a.uncertain;
         n.endpoints.push({node:a.node,port:id,role:'unknown'});
     }
-    return {...d,interfaceAttachments:undefined,nodes,nets:[...nets,...objects.values()]};
+    return {...d,interfaceAttachments:undefined,nodes,nets:[...nets,...objects.values(),...fallbacks.values()]};
 }
 export function visibleNodes(d:Design,l:Layout):Node[]{
     return d.nodes.filter(n=>n.kind!=='instance'||!isMasked(l,maskKey('instance',n.id)));
