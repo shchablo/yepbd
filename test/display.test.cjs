@@ -71,11 +71,11 @@ test('parameters include effective overrides, defaults and localparams; unsuppor
  const get=n=>d.nodes.find(x=>x.name===n).parameters.map(p=>[p.name,p.value]);
  assert.deepEqual(get('top'),[['T','8']]);assert.deepEqual(get('u'),[['W','8'],['MODE','pkg::VALUE'],['DOUBLE','16']]);assert.deepEqual(get('m'),[['IDX','0']]);
 });
-test('old instance masks are ignored and removed on migration, while section state persists',()=>{
+test('instance masks persist in current state, but old file masks are not reactivated',()=>{
  const d=example(),l=emptyLayout(),n=d.nodes.find(x=>x.kind==='instance'),key=maskKey('instance',n.id);l.masks[key]=true;l.collapsed[sectionKey(n.id,'params')]=false;l.collapsed[sectionKey(n.id,'signals:left')]=true;
- assert.equal(isMasked(l,key),false);
+ assert.equal(isMasked(l,key),true);
  const m=importLegacy(JSON.stringify({version:1,modules:{top:l}}));assert.equal(m.modules.top.masks[key],undefined);
- const restored=decodeSource({version:2,modules:{top:l}});assert.equal(restored.modules.top.masks[key],undefined);assert.equal(pruneLayout(l,d).masks[key],undefined);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'params')],false);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'signals:left')],true);
+ const restored=decodeSource({version:2,modules:{top:l}});assert.equal(restored.modules.top.masks[key],true);assert.equal(pruneLayout(l,d).masks[key],true);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'params')],false);assert.equal(pruneLayout(l,d).collapsed[sectionKey(n.id,'signals:left')],true);
 });
 test('actual interface parameter values determine flattened member widths',()=>{
  const d=run('interface bus #(parameter W=4); logic [W-1:0] data; modport rx(input data); endinterface module c(bus.rx p); endmodule module top; bus #(.W(8)) b(); c u(.p(b)); endmodule');

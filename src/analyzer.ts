@@ -605,6 +605,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
     const definition = project.definitions.get(module)?.find(x => x.source.uri === uri && x.kind === 'module');
     if (!definition)
         return { module, nodes, nets: [], issues, diagnostics, reliable: false };
+    const interfaceAttachments: import('./model').InterfaceAttachment[] = [];
     const interfaceSignals = new Map<string, {group: string; interfaceType: string}>();
     const env = envFor(definition), d=elaborateGenerate(definition,env,diagnostics), decls = new Map<string, Decl>(), ranges = new Map<string, [
         number,
@@ -771,6 +772,47 @@ export function analyze(project: Project, uri: string, module: string): Design {
             }
         }
     }
+    // Interface identity is the actual static object path in this module scope,
+    // never the type name or the formal port name. Keep the electrical model intact.
+    const owners = new Map<string, import('./model').InterfaceAttachment>();
+    function addOwner(node:Node, name:string, object:string, uncertain:boolean, location=node.location){
+        if(owners.has(object))return;
+        const a={node:node.id,name,object,location,uncertain,owner:true,ports:[]};
+        owners.set(object,a);interfaceAttachments.push(a);
+    }
+    const externalInterfaces=new Map(d.ports.filter(p=>p.interfaceType).map(p=>[p.name,p]));
+    const pendingObjectBindings:{node:Node;name:string;location:Location;exp:Token[];ports:string[]}[]=[];
+    for(const p of externalInterfaces.values())addOwner(top,p.name,p.name,!unique(p.interfaceType!)||!!p.modport&&!unique(p.interfaceType!)?.modports.has(p.modport),p.location);
+    for(const inst of d.instances){const node=instanceNodes.get(inst.name);if(node?.interfaceInstance)addOwner(node,inst.name,inst.name,!!inst.dimensions?.length);}
+    function interfaceIdentity(exp:Token[],typed:boolean):{object:string;uncertain:boolean}|undefined{
+        // Escaped hierarchical names cannot safely be reconstructed by joining dots.
+        if(exp.length>1&&exp.some(t=>t.text.startsWith('\\')))return;
+        const paths=pathPrefixes(exp),last=paths.at(-1);
+        if(!last||last.next!==exp.length||decls.has(last.name))return;
+        if(!paths.some(p=>externalInterfaces.has(p.name)||instanceNodes.has(p.name)))return;
+        // Prefer the longest real scope (generated instance names can contain dots/indices).
+        const actual=[...paths].reverse().find(p=>externalInterfaces.has(p.name)||instanceNodes.has(p.name))!;
+        const node=instanceNodes.get(actual.name),external=externalInterfaces.get(actual.name);
+        // A known modport selects a view of the same interface object, not another object.
+        const def=unique(node?.interfaceInstance?node.type:external?.interfaceType??'');
+        const preceding=paths.at(-2);
+        const selectedModport=!!preceding&&exp[preceding.next]?.text==='.'&&def?.kind==='interface'&&def.modports.has(exp[preceding.next+1]?.text)&&
+            (preceding.name===actual.name||exp[actual.next]?.text==='['&&paths.at(-3)?.name===actual.name);
+        const object=selectedModport?preceding!.name:last.name;
+        const whole=object===actual.name;
+        const arrayElement=exp[actual.next]?.text==='['&&(selectedModport?paths.at(-3):preceding)?.name===actual.name;
+        if(!typed&&!owners.has(object)&&!(whole&&(node?.interfaceInstance||external||node?.unresolved)||arrayElement&&node?.interfaceInstance))return;
+        if(whole&&node&&!node.interfaceInstance&&!node.unresolved)return;
+        if(!whole&&!typed&&!arrayElement&&!owners.has(object))return;
+        const uncertain=!whole||!!node?.unresolved||!!node?.interfaceInstance&&!owners.has(actual.name)||!!external&&!owners.has(actual.name);
+        if(!owners.has(object))addOwner(node??top,whole?(node?.name??actual.name):object,object,uncertain||!node?.interfaceInstance&&!external);
+        return {object,uncertain:uncertain||owners.get(object)!.uncertain};
+    }
+    function interfaceBinding(node:Node,name:string,location:Location,exp:Token[],ports:string[],typed:boolean,mismatch=false){
+        const identity=interfaceIdentity(exp,typed);
+        if(typed||identity)interfaceAttachments.push({node:node.id,name,location,object:identity?.object,expression:exp.length?bindText(exp):undefined,uncertain:mismatch||!identity||identity.uncertain||!typed,ports});
+        else pendingObjectBindings.push({node,name,location,exp,ports});
+    }
     function objectReference(ts: Token[]): { root: string; path: string; key: string } | undefined {
         const prefixes=pathPrefixes(ts),complete=prefixes.at(-1);
         if(!complete||complete.next!==ts.length)return;
@@ -801,6 +843,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
     function preserveBinding(node:Node,port:Port,exp:Token[]){
         if(!exp.length)return;
         port.reference??=bindText(exp);
+        interfaceBinding(node,port.name,port.location,exp,[port.id],false);
         const r=reference(exp);
         if(r&&nets.has(r.name)){attach(node,port,r.name,r.range);return;}
         linkReference(node,port,exp);
@@ -867,6 +910,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
             const exp = b?.expression ?? (wildcard ? [{ text: inst.scopeNames?.get(p.name)??p.name, kind: 'id' as const, start: inst.location.start, end: inst.location.end }] : []);
             const pd = { ...p, location: b?.location ?? inst.location };
             if (p.interfaceType) {
+                const startPort=node.ports.length;
                 const r = reference(exp);
                 const interfaceInstance = r ? d.instances.find(i => i.name === r.name && !i.dimensions?.length && unique(i.type)?.kind === 'interface') : undefined;
                 const interfaceDecl = r ? d.ports.find(q => q.name === r.name && q.interfaceType) : undefined;
@@ -894,6 +938,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
                         node.ports.push(port);linkReference(node,port,exp);
                     }
                 }
+                interfaceBinding(node,p.name,pd.location,exp,node.ports.slice(startPort).map(q=>q.id),true,!!exp.length&&(boundType!==p.interfaceType||!unique(p.interfaceType)||!!p.modport&&!unique(p.interfaceType)?.modports.has(p.modport)));
                 continue;
             }
             const port = makePort(node, pd, ie);
@@ -1123,7 +1168,10 @@ export function analyze(project: Project, uri: string, module: string): Design {
         for (const n of nets.values()) n.uncertain = true;
         for (const issue of issues) if (issue.status !== 'Open port') issue.status = 'Unknown connectivity';
     }
+    // A typed binding found later can identify an otherwise untyped nested object
+    // reference. Retry once, without guessing based on formal names or types.
+    for(const a of pendingObjectBindings){const identity=interfaceIdentity(a.exp,false);if(identity)interfaceAttachments.push({node:a.node.id,name:a.name,location:a.location,object:identity.object,expression:bindText(a.exp),uncertain:true,ports:a.ports});}
     const allNets = [...nets.values(), ...referenceNets.values()];
     inferVirtualSides(nodes, allNets);
-    return { module, nodes, nets: allNets, issues, diagnostics, reliable: !project.unreliableSources.has(uri), incomplete };
+    return { module, nodes, nets: allNets, interfaceAttachments, issues, diagnostics, reliable: !project.unreliableSources.has(uri), incomplete };
 }

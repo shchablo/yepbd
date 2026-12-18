@@ -25,6 +25,8 @@ export interface Port {
     constant?: string;
     reference?: string;
     referenceOnly?: boolean;
+    /** A visual whole-interface attachment, not an electrical port. */
+    interfaceObject?: boolean;
     /** Presentation hint only; never an electrical direction. */
     displaySide?: 'left' | 'right' | 'bottom';
     displayReason?: string;
@@ -61,7 +63,7 @@ export interface Net {
     width?: number;
     endpoints: Endpoint[];
     uncertain: boolean;
-    kind?: 'reference';
+    kind?: 'reference' | 'interface';
     group?: string;
     location?: Location;
 }
@@ -76,11 +78,23 @@ export interface Issue {
     group?: string;
     interfaceType?: string;
 }
+export interface InterfaceAttachment {
+    node: string;
+    name: string;
+    object?: string;
+    expression?: string;
+    location: Location;
+    uncertain: boolean;
+    owner?: boolean;
+    /** Electrical member/placeholder ports replaced only in the visual projection. */
+    ports: string[];
+}
 export interface Design {
     module: string;
     nodes: Node[];
     nets: Net[];
     diagnostics: Diagnostic[];
+    interfaceAttachments?: InterfaceAttachment[];
     issues: Issue[];
     reliable: boolean;
     /** Some supported information may be absent or uncertain; not a complete elaboration. */

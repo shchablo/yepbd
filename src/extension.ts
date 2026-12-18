@@ -5,7 +5,7 @@ import type { SourceState } from './layout';
 import { Design, Layout, ToView } from './model';
 import { layoutPath } from './paths';
 import * as path from 'node:path';
-import { revealTarget, signalEntries, verificationDiagnostics } from './display';
+import { revealTarget, signalEntries, verificationDiagnostics, diagramDesign, instanceEntries } from './display';
 import { resolve } from './resolver';
 const TYPE = 'yepbd.blockDesign';
 interface Destination { uri: vscode.Uri; module: string; }
@@ -36,6 +36,8 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
     private pending = new Map<string,{module:string;parents:Destination[]}>();
     private readonly disposables: vscode.Disposable[] = [];
     private readonly problems = vscode.languages.createDiagnosticCollection('YepBD');
+    private readonly projections = new WeakMap<Design,Design>();
+    private projection(d:Design):Design {let p=this.projections.get(d);if(!p){p=diagramDesign(d);this.projections.set(d,p);}return p;}
     constructor(private readonly context: vscode.ExtensionContext) {
         this.store = new WorkspaceLayouts(context.workspaceState.get('yepbd.views.v2'), snapshot=>context.workspaceState.update('yepbd.views.v2',snapshot), error=>{void vscode.window.showWarningMessage(`YepBD: preferences could not be saved: ${String(error)}`);});
         const changed = (uri: vscode.Uri) => { for (const s of this.sessions.values())
@@ -105,7 +107,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
     private post(s: Session, m: ToView) { for (const p of s.panels)
         void p.webview.postMessage(m); }
     private layout(s: Session) { return s.metadata.modules[s.module] ?? (s.metadata.modules[s.module] = emptyLayout()); }
-    private send(s: Session) { if (s.design) this.post(s, { type: 'design', revision: s.revision, design: s.design, modules: s.modules, layout: s.metadata.modules[s.design.module] ?? emptyLayout(), stale: s.stale, viewport: s.metadata.modules[s.design.module]?.viewport, canBack: s.parents.length>0 }); }
+    private send(s: Session) { if (s.design) this.post(s, { type: 'design', revision: s.revision, design: this.projection(s.design), modules: s.modules, layout: s.metadata.modules[s.design.module] ?? emptyLayout(), stale: s.stale, viewport: s.metadata.modules[s.design.module]?.viewport, canBack: s.parents.length>0 }); }
     private schedule(s: Session, delay = 180) { clearTimeout(s.timer); const revision = ++s.revision; if (s.design && !s.stale) {
         s.stale = true;
         this.send(s);
@@ -143,6 +145,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         const design = analyze(p, s.document.uri.toString(), chosen);
         if (context.diagnostics.some(d=>d.severity !== 'info')) {
             design.incomplete=true;
+            for(const a of design.interfaceAttachments??[])a.uncertain=true;
             for (const n of design.nets)
                 n.uncertain = true;
             for (const issue of design.issues)
@@ -160,7 +163,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
             s.metadata.modules[chosen] = pruneLayout(this.layout(s), design);
         this.send(s);
         const reveal=s.pendingReveal;s.pendingReveal=undefined;
-        if(reveal&&reveal.version===s.document.version&&reveal.module===chosen){const target=revealTarget(design,s.document.uri.toString(),reveal.offset);if(target)this.post(s,{type:'reveal',...target});}
+        if(reveal&&reveal.version===s.document.version&&reveal.module===chosen){const target=revealTarget(this.projection(design),s.document.uri.toString(),reveal.offset);if(target)this.post(s,{type:'reveal',...target});}
         this.publishProblems();
     }
     catch (e) {
@@ -207,14 +210,14 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         if(!s?.panels.size){void vscode.window.showInformationMessage('YepBD: open Block Design first.');return;}
         const offset=document.offsetAt(editor.selection.active),version=document.version;
         const showExisting=()=>{if(![...s.panels].some(p=>p.visible))[...s.panels][0]?.reveal(undefined,true);};
-        const target=s.design&&!s.stale&&s.sources.get(uri)===document.getText()?revealTarget(s.design,uri,offset):undefined;
+        const target=s.design&&!s.stale&&s.sources.get(uri)===document.getText()?revealTarget(this.projection(s.design),uri,offset):undefined;
         if(target){s.pendingReveal=undefined;showExisting();this.post(s,{type:'reveal',...target});return;}
         // The file may contain several modules or be awaiting a source refresh. Select the
         // matching module in the same editor, without changing its hierarchy/back stack.
         const revision=s.revision,context=await resolve(document),p=parseProject(context.sources,context.macros);
         if(this.sessions.get(uri)!==s||!s.panels.size||s.revision!==revision||document.version!==version)return;
         if(p.unreliableSources.has(uri))return;
-        const module=modulesIn(p,uri).find(name=>revealTarget(analyze(p,uri,name),uri,offset));
+        const module=modulesIn(p,uri).find(name=>revealTarget(diagramDesign(analyze(p,uri,name)),uri,offset));
         if(!module){void vscode.window.showInformationMessage('YepBD: no diagram object at the cursor.');return;}
         s.module=module;s.pendingReveal={offset,version,module};showExisting();this.schedule(s,0);
     }
@@ -263,7 +266,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
             changed=true;
         }
         else if(m.type==='masks'&&Array.isArray(m.keys)&&typeof m.masked==='boolean'){
-            const valid=new Set(signalEntries(s.design).map(e=>e.key));
+            const valid=new Set([...signalEntries(this.projection(s.design)),...instanceEntries(s.design)].map(e=>e.key));
             if(m.keys.length>valid.size||!m.keys.every(k=>typeof k==='string'&&valid.has(k)))return;
             for(const k of m.keys){if(m.masked)l.masks[k]=true;else delete l.masks[k];}changed=true;
         }
@@ -288,7 +291,7 @@ class Provider implements vscode.CustomTextEditorProvider, vscode.Disposable {
         }
         else if (m.type === 'navigate') {
             const node = typeof m.node === 'string' ? s.design.nodes.find(n => n.id === m.node && n.kind === 'instance') : undefined;
-            const location = typeof m.port === 'string' ? s.design.nodes.flatMap(n=>n.ports).find(p=>p.id===m.port)?.location : typeof m.node === 'string' ? (m.definition === true ? node?.definition : node?.location) : typeof m.signal === 'string' ? signalEntries(s.design).find(e => e.key === m.signal)?.location : undefined;
+            const location = typeof m.port === 'string' ? this.projection(s.design).nodes.flatMap(n=>n.ports).find(p=>p.id===m.port)?.location : typeof m.node === 'string' ? (m.definition === true ? node?.definition : node?.location) : typeof m.signal === 'string' ? signalEntries(this.projection(s.design)).find(e => e.key === m.signal)?.location : undefined;
             if (!location)
                 return;
             const revision = s.revision;

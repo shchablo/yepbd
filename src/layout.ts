@@ -7,7 +7,7 @@ export function point(x: unknown): x is Point { return record(x) && finite(x.x) 
 export function viewport(x: unknown): x is Viewport { return record(x) && finite(x.x) && finite(x.y) && typeof x.zoom === 'number' && x.zoom >= .05 && x.zoom <= 8; }
 export const sectionKey = (node: string, section: string) => JSON.stringify([node, '@', section]);
 export const sectionKeys = (d: Design) => new Set(d.nodes.flatMap(n=>['params','signals:left','signals:right','signals:bottom'].map(s=>sectionKey(n.id,s))));
-export const maskable = (k: string) => k.startsWith('["net",') || k.startsWith('["port",');
+export const maskable = (k: string) => k.startsWith('["net",') || k.startsWith('["port",') || k.startsWith('["instance",');
 export const collapseDefault = (k:string) => k.endsWith(',"@","params"]');
 export function setCollapsed(l: Layout,k:string,value:boolean) { if(value===collapseDefault(k)) delete l.collapsed[k]; else l.collapsed[k]=value; }
 export function cloneLayout(l:Layout):Layout {return cleanLayout(l);}
@@ -20,7 +20,7 @@ export function cleanLayout(raw: unknown, legacy=false): Layout {
         if(point(p))l.positions[k]={x:p.x,y:p.y};
     }
     if(record(raw.collapsed))for(const [k,v] of Object.entries(raw.collapsed).slice(0,10000))if(k.length<=4096&&typeof v==='boolean'&&/,("@"),"(?:params|signals:left|signals:right|signals:bottom)"\]$/.test(k))setCollapsed(l,k,v);
-    if(record(raw.masks))for(const [k,v] of Object.entries(raw.masks).slice(0,20000))if(k.length<=4096&&v===true&&maskable(k))l.masks[k]=true;
+    if(record(raw.masks))for(const [k,v] of Object.entries(raw.masks).slice(0,20000))if(k.length<=4096&&v===true&&maskable(k)&&(!legacy||!k.startsWith('["instance",')))l.masks[k]=true;
     if(viewport(raw.viewport))l.viewport={x:raw.viewport.x,y:raw.viewport.y,zoom:raw.viewport.zoom};
     return l;
 }
@@ -28,6 +28,8 @@ export function pruneLayout(l:Layout,d:Design):Layout {
     const out=cloneLayout(l),ids=new Set(d.nodes.map(n=>n.id)),keys=sectionKeys(d);
     for(const k of Object.keys(out.positions))if(!ids.has(k))delete out.positions[k];
     for(const k of Object.keys(out.collapsed))if(!keys.has(k))delete out.collapsed[k];
+    const instanceKeys=new Set(d.nodes.filter(n=>n.kind==='instance').map(n=>JSON.stringify(['instance',n.id])));
+    for(const k of Object.keys(out.masks))if(k.startsWith('["instance",')&&!instanceKeys.has(k))delete out.masks[k];
     return out;
 }
 export interface SourceState { version:2; modules:Record<string,Layout>; }

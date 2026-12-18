@@ -1,7 +1,7 @@
 import type { Design, Layout, Location } from './model.js';
 
 export const maskKey = (kind: 'net' | 'port' | 'instance', id: string) => JSON.stringify([kind, id]);
-export const isMasked = (layout: Layout, key: string) => !key.startsWith('["instance",') && layout.masks[key] === true;
+export const isMasked = (layout: Layout, key: string) => layout.masks[key] === true;
 export interface ListEntry {
     key: string;
     name: string;
@@ -24,12 +24,12 @@ export function signalEntries(design: Design): ListEntry[] {
     const result = design.nets.map(n => {
         const ports = n.endpoints.map(e => e.port);
         ports.forEach(p => attached.add(p));
-        const status = n.kind === 'reference' ? 'Source reference · unverified' : n.uncertain ? 'Unknown connectivity' : [...(issues.get(JSON.stringify([design.module, n.name])) ?? [])].join(', ') || 'Resolved';
+        const status = n.kind === 'interface' ? (n.uncertain ? 'Interface / object binding · unverified' : 'Shared interface object') : n.kind === 'reference' ? 'Source reference · unverified' : n.uncertain ? 'Unknown connectivity' : [...(issues.get(JSON.stringify([design.module, n.name])) ?? [])].join(', ') || 'Resolved';
         return {key: maskKey('net', n.id), name: n.name, group: n.group ?? '', detail: `${n.width === undefined ? '' : `${n.width} bit · `}${status}`, location: n.location, ports};
     });
     for (const node of design.nodes) for (const p of node.ports) if (!attached.has(p.id)) {
         const status = p.status === 'constant' ? `Constant ${p.constant ?? ''}` : p.status === 'open' ? 'Open port' : p.status === 'unknown' ? 'Unknown connectivity' : 'Connected';
-        result.push({key: maskKey('port', p.id), name: `${node.name}.${p.name}`, group: node.interfaceInstance ? node.name : p.group ? `${node.name}.${p.group}` : '', detail: `${p.direction} · ${p.width === undefined ? '' : `${p.width} bit · `}${status}`, location: p.location, ports: [p.id]});
+        result.push({key: maskKey('port', p.id), name: `${node.name}.${p.name}`, group: node.interfaceInstance ? node.name : p.group ? `${node.name}.${p.group}` : '', detail: `${p.interfaceObject ? 'Interface / object' : p.direction} · ${p.width === undefined ? '' : `${p.width} bit · `}${status}`, location: p.location, ports: [p.id]});
     }
     return result;
 }
@@ -48,7 +48,7 @@ import type { Endpoint, Net, Node, Port } from './model.js';
 export const rangesOverlap = (a:Endpoint,b:Endpoint) => !a.range || !b.range || a.range[0]<=b.range[1] && b.range[0]<=a.range[1];
 export const drives = (e:Endpoint) => e.role==='driver'||e.role==='both';
 export type PortSide = 'left'|'right'|'bottom';
-export function portSide(p:Port):PortSide {return p.direction==='output'?'right':p.direction==='input'?'left':p.direction==='inout'?'bottom':p.displaySide??'bottom';}
+export function portSide(p:Port):PortSide {return p.interfaceObject?'bottom':p.direction==='output'?'right':p.direction==='input'?'left':p.direction==='inout'?'bottom':p.displaySide??'bottom';}
 // Naming evidence is visual only. No fallback based on arbitrary port ordering or block balance.
 function nameHint(name:string):number {
     const words=name.replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -138,6 +138,70 @@ export function projectedHiddenPorts(d:Design,l:Layout):Set<string>{
     return hiddenPorts(signalEntries(d),l);
 }
 
+
+/** Quotient projection: contract only explicit whole-interface bindings of the
+ * same static object. No scalar member is electrically merged with that object. */
+export function diagramDesign(d:Design):Design {
+    const attachments=d.interfaceAttachments??[];
+    if(!attachments.length)return d;
+    const removed=new Set(attachments.filter(a=>!a.owner).flatMap(a=>a.ports));
+    const nodes=d.nodes.map(n=>({...n,ports:n.ports.filter(p=>!removed.has(p.id))}));
+    const byNode=new Map(nodes.map(n=>[n.id,n]));
+    const byPort=new Map(nodes.flatMap(n=>n.ports.map(p=>[p.id,p] as const)));
+    // Interface members on the declaration object are passive visual taps. Show
+    // them only when an ordinary port or PL explicitly accesses the member.
+    const ownerIds=new Set(attachments.filter(a=>a.owner).map(a=>a.node));
+    const passive=new Set(nodes.flatMap(n=>n.ports.filter(p=>
+        n.interfaceInstance||n.kind==='top'&&!!p.interfaceType||ownerIds.has(n.id)&&!!p.referenceOnly
+    ).map(p=>p.id)));
+    const used=new Set<string>(),votes=new Map<string,Set<PortSide>>();
+    const nets:Net[]=[];
+    for(const n of d.nets){
+        const endpoints=n.endpoints.filter(e=>!removed.has(e.port));
+        const explicit=endpoints.filter(e=>!passive.has(e.port));
+        // Unused interface declaration members and contracted member-only nets
+        // are not entries in the diagram. Ordinary standalone signals remain.
+        if(!explicit.length&&(endpoints.some(e=>passive.has(e.port))||n.endpoints.some(e=>removed.has(e.port))||n.group))continue;
+        for(const e of endpoints){
+            used.add(e.port);
+            if(!passive.has(e.port))continue;
+            const signs=votes.get(e.port)??new Set<PortSide>();
+            for(const q of explicit){
+                if(!rangesOverlap(e,q))continue;
+                const p=byPort.get(q.port);
+                // Reverse the ordinary port's visual side; even when a hint is
+                // used, this is a projection only and never confirms a role.
+                const side=p?portSide(p):'bottom';
+                signs.add(side==='left'?'right':side==='right'?'left':'bottom');
+            }
+            votes.set(e.port,signs);
+        }
+        nets.push({...n,endpoints});
+    }
+    for(const node of nodes)node.ports=node.ports.flatMap(p=>{
+        if(!passive.has(p.id))return [p];
+        if(!used.has(p.id))return [];
+        const sides=votes.get(p.id)??new Set<PortSide>();
+        return [{...p,direction:'unknown' as const,displaySide:sides.size===1?[...sides][0]:'bottom' as const,displayReason:'Interface member tap: opposite of consistently resolved or inferred scalar port side'}];
+    });
+    const objects=new Map<string,Net>(),visualIds=new Set(nodes.flatMap(n=>n.ports.map(p=>p.id)));
+    for(const a of attachments){
+        const node=byNode.get(a.node);if(!node)continue;
+        const id=JSON.stringify([node.id,'interface-object',a.name,a.object??'']);
+        if(visualIds.has(id))continue;visualIds.add(id);
+        const p:Port={id,name:a.name,location:a.location,direction:'unknown',status:a.object?(a.uncertain?'unknown':'connected'):a.expression?'unknown':'open',reference:a.expression??a.object,referenceOnly:!!a.owner,interfaceObject:true,displayReason:'Whole interface / object binding; member directions are not shown'};
+        node.ports.push(p);
+        if(a.object===undefined)continue;
+        let n=objects.get(a.object);
+        if(!n){n={id:JSON.stringify([d.module,'interface-object',a.object]),name:a.object,group:a.object,location:a.location,kind:'interface',uncertain:false,endpoints:[]};objects.set(a.object,n);}
+        n.uncertain||=a.uncertain;
+        n.endpoints.push({node:a.node,port:id,role:'unknown'});
+    }
+    return {...d,interfaceAttachments:undefined,nodes,nets:[...nets,...objects.values()]};
+}
+export function visibleNodes(d:Design,l:Layout):Node[]{
+    return d.nodes.filter(n=>n.kind!=='instance'||!isMasked(l,maskKey('instance',n.id)));
+}
 
 // Resolve a text cursor only against the requested source and current semantic model.
 export function revealTarget(design:Design,uri:string,offset:number):{node:string}|{nodes:string[]}|{signal:string}|undefined {

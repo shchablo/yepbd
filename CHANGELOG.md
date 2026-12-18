@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0 — compact interface view and instance masks
+
+- Project whole-interface bindings as neutral shared object hyperedges using exact static instance identity; keep electrical member analysis separate.
+- Hide implicit interface members; show explicit scalar taps on the opposite side of consistent ordinary-port direction evidence, with neutral fallback. Preserve independent scalar ranges and unresolved reference links.
+- Support persistent visual instance masks, multi-selection, inventory filters, Undo/Redo and export of visible objects. Masking never changes semantic verification. Old file-format instance masks remain discarded.
+- Retain separate generate instances, normalize known modport selectors, and do not invent dynamic object identities.
+- Preserve CI packaging fixes, existing shortcuts, parameter defaults and offline operation.
+
 ## 1.7.1 — packaging fix
 
 - Replace README with a concise user guide without relative links.
