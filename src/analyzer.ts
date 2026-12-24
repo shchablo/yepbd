@@ -576,13 +576,22 @@ export function moduleAt(project:Project,uri:string,offset:number):string|undefi
     if(candidates.length!==1)return;
     const d=candidates[0];return project.definitions.get(d.name)?.filter(x=>x.kind==='module'&&x.source.uri===uri).length===1?d.name:undefined;
 }
-function envFor(d: Definition, overrides: Binding[] = [], parent = new Map<string, number>()): Map<string, number> { const env = new Map<string, number>(), names = [...d.params.keys()].filter(k => !d.localparams.has(k)); for (const [k, v] of d.params) {
-    const index = names.indexOf(k);
-    const o = d.localparams.has(k) ? undefined : overrides.find((b, i) => b.name === k || (!b.name && i === index));
-    const value = integer(o?.expression ?? v, o ? parent : env);
-    if (value !== undefined)
-        env.set(k, value);
-} return env; }
+function envFor(d: Definition, overrides: Binding[] = [], parent = new Map<string, number>()): Map<string, number> {
+    const env = new Map<string, number>(), bound = new Map<string, Binding>();
+    if (overrides.length) {
+        const names = [...d.params.keys()].filter(k => !d.localparams.has(k));
+        overrides.forEach((binding, i) => {
+            const name = binding.name || names[i];
+            if (name && !bound.has(name)) bound.set(name, binding);
+        });
+    }
+    for (const [k, v] of d.params) {
+        const o = d.localparams.has(k) ? undefined : bound.get(k);
+        const value = integer(o?.expression ?? v, o ? parent : env);
+        if (value !== undefined) env.set(k, value);
+    }
+    return env;
+}
 
 function bindText(ts: Token[]): string { return ts.map(t => t.text.startsWith('\\') ? t.text + ' ' : t.text).join('').trimEnd(); }
 function nodeParameters(def: Definition | undefined, env: Map<string, number> | undefined, overrides: Binding[] = []): Parameter[] {
@@ -766,7 +775,7 @@ export function analyze(project: Project, uri: string, module: string): Design {
         seen.add(inst.name);
         const def = unique(inst.type);
         const ie = def ? envFor(def, inst.overrides, env) : undefined;
-        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name+(inst.dimensions?.map(t=>`[${txt(t).replace(/\s+/g,'')}]`).join('')??''), type: inst.type, kind: 'instance', parameters: nodeParameters(def, ie, inst.overrides), ports: [], location: inst.location, unresolved: !def, interfaceInstance: def?.kind === 'interface', definition: def?.kind === 'module' && !project.unreliableSources.has(def.source.uri) && /\.sv$/i.test(def.source.uri) ? def.location : undefined };
+        const node: Node = { id: stable(module, 'instance', inst.name), name: inst.name+(inst.dimensions?.map(t=>`[${txt(t).replace(/\s+/g,'')}]`).join('')??''), type: inst.type, kind: 'instance', parameters: nodeParameters(def, ie, inst.overrides), ports: [], location: inst.location, unresolved: !def, interfaceInstance: def?.kind === 'interface', definition: def?.kind === 'module' && !project.unreliableSources.has(def.source.uri) && /\.(?:svh?|vh?)$/i.test(def.source.uri) ? def.location : undefined };
         nodes.push(node);
         instanceNodes.set(inst.name, node);
         if (def?.kind==='interface' && ie && !inst.dimensions?.length) {
@@ -1248,4 +1257,62 @@ export function analyze(project: Project, uri: string, module: string): Design {
     const allNets = [...nets.values(), ...referenceNets.values()];
     inferVirtualSides(nodes, allNets);
     return { module, nodes, nets: allNets, interfaceAttachments, issues, diagnostics, reliable: !project.unreliableSources.has(uri), incomplete };
+}
+
+/** One immutable parse per file and macro environment. Link only reachable
+ * definitions. Explicit compilation units take precedence over discovery. */
+export class SourceIndex {
+    private cache=new Map<string,{text:string;project:Project}>();
+    private signature='';
+    parses=0;
+    link(sources:Source[], macros:Record<string,string>, primary:ReadonlySet<string>, uri:string, requested:string, probe=false){
+        const signature=JSON.stringify(Object.entries(macros).sort());
+        if(signature!==this.signature){this.cache.clear();this.signature=signature;}
+        const units=new Map<string,Project>(),preferred=new Map<string,Definition[]>(),fallback=new Map<string,Definition[]>();
+        for(const source of sources){
+            let hit=this.cache.get(source.uri);
+            if(!hit||hit.text!==source.text){
+                hit={text:source.text,project:parseProject([source],macros)};this.parses++;
+                this.cache.set(source.uri,hit);
+            }
+            units.set(source.uri,hit.project);
+            const pool=primary.has(source.uri)||source.uri===uri?preferred:fallback;
+            for(const [name,defs] of hit.project.definitions){
+                const list=pool.get(name)??[];list.push(...defs);pool.set(name,list);
+            }
+        }
+        if(!probe)for(const key of this.cache.keys())if(!units.has(key))this.cache.delete(key);
+        const modules=units.has(uri)?modulesIn(units.get(uri)!,uri):[];
+        const chosen=modules.includes(requested)?requested:modules.includes('top')?'top':modules.at(-1);
+        const project:Project={definitions:new Map(),diagnostics:[],unreliableSources:new Set(),reliable:true};
+        const used=new Set<string>(),pending=new Set<string>(),missing=new Set<string>();
+        const include=(file:string)=>{
+            if(used.has(file))return;used.add(file);
+            const u=units.get(file);if(!u)return;
+            project.diagnostics.push(...u.diagnostics);
+            if(u.unreliableSources.has(file)){project.unreliableSources.add(file);project.reliable=false;}
+        };
+        include(uri);
+        if(chosen)pending.add(chosen);
+        // Set iteration visits appended names. Each type is processed once,
+        // even in recursive module graphs. No source-order dependency.
+        for(const name of pending){
+            const defs=preferred.get(name)??fallback.get(name);
+            if(!defs){missing.add(name);continue;}
+            project.definitions.set(name,defs);
+            for(const def of defs)include(def.source.uri);
+            if(defs.length!==1){
+                if(new Set(defs.map(d=>d.source.uri)).size>1)for(const d of defs)diag(project.diagnostics,d.location,'Duplicate definition '+name,'error');
+                continue;
+            }
+            const def=defs[0],scope=elaborateGenerate(def,envFor(def),[]);
+            for(const p of [...scope.ports,...scope.signals])if(p.interfaceType)pending.add(p.interfaceType);
+            for(const i of scope.instances)pending.add(i.type);
+        }
+        // A parameter override may activate another branch during a nested
+        // lookup. Keep all candidates available without selecting duplicates.
+        for(const pool of [preferred,fallback])for(const [name,defs] of pool)if(!project.definitions.has(name))project.definitions.set(name,defs);
+        for(const [file,u] of units)if(u.unreliableSources.has(file))project.unreliableSources.add(file);
+        return {project,modules,chosen,used,missing};
+    }
 }

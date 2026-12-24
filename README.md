@@ -16,7 +16,7 @@ Requires desktop Visual Studio Code 1.90 or later.
 
 ## Getting started
 
-Open a SystemVerilog (`.sv`) file, right-click in the editor and select **YepBD: Open Block Design**.
+Open a SystemVerilog or Verilog source file (`.sv`, `.v`, `.svh`, `.vh`), right-click in the editor and select **YepBD: Open Block Design**.
 
 - **Explore:** double-click a resolved instance to open its module definition diagram. Use **Back** to return. The definition view uses default module parameters, not a fully elaborated instance-specific hierarchy.
 - **Navigate:** right-click a block or port to jump to its RTL declaration or binding. Use **Reveal in Block Design** from the text editor to highlight an object in an already open diagram. A unique port binding selects its signal; ambiguous generated bindings select the corresponding instances.
@@ -26,6 +26,14 @@ Open a SystemVerilog (`.sv`) file, right-click in the editor and select **YepBD:
 - **Inspect:** click section headings to expand or collapse signals and parameters. Signals are expanded by default; parameters are collapsed. Collapsing the bottom section hides its labels while preserving each interface, bidirectional and unresolved connection and its pin position. Blocks leave space below bottom pins for routing.
 
 Try the bundled example design to get familiar with the interface.
+
+## Following connections across files
+
+Open the project folder so YepBD can find dependencies. It starts with the selected source and configured compilation files. If definitions are missing, it searches the trusted workspace and additional include directories. Use **YepBD: Refresh Diagram** after changing external sources. Duplicate candidates stay ambiguous. Standalone declarations in headers are supported. Textual include expansion and arbitrary package functions are outside the supported subset.
+
+Choose **Export Connections** from the canvas menu to save the current module’s connectivity as JSON. It includes masked objects, ports, open bindings, uncertainty, source locations and the diagram connections. Check the report for local paths and source expressions before sharing it.
+
+Larger drawings route in the background. You can pan, zoom and select blocks while connections are calculated. Wait for routing to finish before exporting an image.
 
 ## Reading the diagram
 

@@ -2,7 +2,7 @@
   "name": "yepbd",
   "displayName": "YepBD — SystemVerilog Block Design",
   "description": "Offline, source-driven structural SystemVerilog diagrams",
-  "version": "1.9.2",
+  "version": "2.1.0",
   "publisher": "yepbd",
   "license": "MIT",
   "engines": {
@@ -34,6 +34,15 @@
         "selector": [
           {
             "filenamePattern": "*.sv"
+          },
+          {
+            "filenamePattern": "*.v"
+          },
+          {
+            "filenamePattern": "*.svh"
+          },
+          {
+            "filenamePattern": "*.vh"
           }
         ],
         "priority": "option"
@@ -65,19 +74,19 @@
       "editor/context": [
         {
           "command": "yepbd.open",
-          "when": "resourceExtname == .sv",
+          "when": "resourceExtname =~ /^(\\.svh?|\\.vh?)$/i",
           "group": "navigation"
         },
         {
           "command": "yepbd.reveal",
-          "when": "resourceExtname == .sv",
+          "when": "resourceExtname =~ /^(\\.svh?|\\.vh?)$/i",
           "group": "navigation"
         }
       ],
       "explorer/context": [
         {
           "command": "yepbd.open",
-          "when": "resourceExtname == .sv",
+          "when": "resourceExtname =~ /^(\\.svh?|\\.vh?)$/i",
           "group": "navigation"
         }
       ]
@@ -109,7 +118,7 @@
           },
           "default": [],
           "scope": "resource",
-          "description": "Recorded for context; include preprocessing is not supported in this release."
+          "description": "Additional directories to search for standalone RTL definitions. Textual include expansion is unsupported."
         },
         "yepbd.defines": {
           "type": "object",
@@ -133,7 +142,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json && esbuild src/webview/router.ts --bundle --platform=browser --target=es2022 --outfile=dist/web/router.bundle.js",
     "lint": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "tsc -p tsconfig.core.json && node --test test/*.test.cjs",
     "package": "vsce package --no-dependencies --allow-missing-repository",
@@ -143,6 +152,7 @@
     "@types/node": "20.17.30",
     "@types/vscode": "1.90.0",
     "@vscode/vsce": "3.3.2",
+    "esbuild": "0.25.12",
     "typescript": "5.8.3"
   }
 }

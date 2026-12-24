@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.0
+
+- Speed up parameter binding and reuse crossing costs during exact small-layer layout.
+- Refine large layers with adjacent swaps that strictly reduce the layer crossing score.
+- Account for unavoidable bends during route search.
+- Merge shared wires and locate junctions by interval sweep, avoiding per-cell expansion during rendering.
+
+## 2.0.0
+
+- Index source units by text and macro configuration. Follow transitive module and interface dependencies across trusted workspaces, including standalone Verilog and header definitions.
+- Export a snapshot of the analyzed module and its diagram connections, including hidden and unresolved entries.
+- Score orthogonal routing candidates by connected branch count, physical crossings and path length.
+- Run larger routing jobs in a bundled local worker. Retain the diagram across tab changes, cache completed routes, index selections and batch viewport updates.
+
 ## 1.9.2 — nested interface bindings
 
 - Walk explicit static object paths through nested instances, constant-index arrays (including multiple dimensions), supported generate scopes and declared modport views. Preserve exact object identities, not common path prefixes.

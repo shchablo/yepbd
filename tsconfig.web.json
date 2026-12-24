@@ -12,6 +12,7 @@
   "include": [
     "src/webview/main.ts",
     "src/model.ts",
-    "src/layout.ts"
+    "src/layout.ts",
+    "src/webview/router.ts"
   ]
 }

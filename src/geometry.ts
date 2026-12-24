@@ -67,12 +67,25 @@ export function flowRanks(ids:readonly string[],next:ReadonlyMap<string,Readonly
 export function minimumLayerOrder(cost:readonly (readonly number[])[],weights?:readonly (readonly number[])[]):number[]{
     const n=cost.length;if(n>10)throw Error('Exact layer optimization is bounded to 10 nodes');
     const size=1<<n,dp=new Float64Array(size).fill(Infinity),span=new Float64Array(size).fill(Infinity),cut=new Float64Array(size),last=new Int8Array(size);dp[0]=span[0]=0;
-    // Sum of cut weights over prefixes equals the sum of same-layer edge spans.
-    if(weights){const degree=weights.map(row=>row.reduce((a,b)=>a+b,0));for(let s=1;s<size;s++){const v=31-Math.clz32(s&-s),rest=s^(1<<v);let value=cut[rest]+degree[v];for(let u=0;u<n;u++)if(rest&(1<<u))value-=2*weights[u][v];cut[s]=value;}}
-    for(let s=1;s<size;s++)for(let v=0;v<n;v++){if(!(s&(1<<v)))continue;const rest=s^(1<<v);let value=dp[rest];
-        for(let u=0;u<n;u++)if(rest&(1<<u))value+=cost[u][v];
-        const length=span[rest]+cut[s];
-        if(value<dp[s]||value===dp[s]&&length<span[s]){dp[s]=value;span[s]=length;last[s]=v;}}
+    // Each subset adds one row to its predecessor. Prefix cuts count each
+    // internal edge once per position of span, including parallel edges.
+    const sums=new Float64Array(size*n),degree=weights?.map(row=>row.reduce((a,b)=>a+b,0));
+    for(let s=1;s<size;s++){
+        const bit=s&-s,u=31-Math.clz32(bit),prev=s^bit;
+        let boundary=cut[prev]+(degree?.[u]??0);
+        for(let v=0;v<n;v++){
+            sums[s*n+v]=sums[prev*n+v]+cost[u][v];
+            if(weights&&(prev&(1<<v)))boundary-=2*weights[u][v];
+        }
+        cut[s]=boundary;
+        for(let bits=s;bits;bits&=bits-1){
+            const v=31-Math.clz32(bits&-bits),rest=s^(1<<v);
+            const value=dp[rest]+sums[rest*n+v],length=span[rest]+boundary;
+            if(value<dp[s]||value===dp[s]&&length<span[s]){
+                dp[s]=value;span[s]=length;last[s]=v;
+            }
+        }
+    }
     const result:number[]=[];for(let s=size-1;s;){const v=last[s];result.push(v);s^=1<<v;}return result.reverse();
 }
 /** An integer median shift minimizes sum |2*shift - offset|. Offsets are
@@ -123,19 +136,40 @@ export function automaticPositions(design:Design,nodes:Node[],layout:Layout,size
         const value=score();if(value<bestScore){bestScore=value;best=ordered.map(([,col])=>[...col]);}
     }
     for(let i=0;i<ordered.length;i++)ordered[i][1]=best[i];
-    // Exact conditional optimum of the same crossing objective for small
-    // layers; each accepted change is non-increasing. Large layers keep sweeps.
-    // Edges sharing a remote endpoint do not cross (strict inversion).
-    if(edges.length<=10000&&nodes.length<=500)for(let pass=0;pass<2;pass++){
+    // Conditional optimization with all other layers fixed. Update only
+    // the changed column in the rank index, including on the reverse sweep.
+    const order=new Map(ordered.flatMap(([level,ns])=>ns.map((n,j)=>[n.id,{level,j}])));
+    for(let pass=0;pass<2;pass++){
         const indices=pass===0?ordered.map((_,i)=>i):ordered.map((_,i)=>i).reverse();
-        for(const i of indices){const [r,col]=ordered[i];if(col.length<2||col.length>10)continue;
-            const order=new Map(ordered.flatMap(([level,ns])=>ns.map((n,j)=>[n.id,{level,j}] as const)));
+        for(const i of indices){const [r,col]=ordered[i];if(col.length<2)continue;
             const groups=col.map(n=>{const m=new Map<number,number[]>();for(const peer of adjacent.get(n.id)??[]){const q=order.get(peer)!;if(q.level===r)continue;const list=m.get(q.level)??[];list.push(q.j);m.set(q.level,list);}for(const list of m.values())list.sort((a,b)=>a-b);return m;});
-            const cost=groups.map((u,a)=>groups.map((v,b)=>{if(a===b)return 0;let count=0;for(const [level,left] of u){const right=v.get(level);if(!right)continue;let j=0;for(const p of left){while(j<right.length&&right[j]<p)j++;count+=j;}}return count;}));
+            const before=(a:number,b:number)=>{
+                let count=0;
+                for(const [level,left] of groups[a]){
+                    const right=groups[b].get(level);if(!right)continue;
+                    let j=0;
+                    for(const p of left){while(j<right.length&&right[j]<p)j++;count+=j;}
+                }
+                return count;
+            };
+            // Disjoint adjacent pairs keep a sweep linear after sorting. Only
+            // this pair changes order, so its strict inversion delta is exact.
+            if(col.length>10||edges.length>10000||nodes.length>500){
+                for(let j=pass;j+1<col.length;j+=2){
+                    if(before(j,j+1)<=before(j+1,j))continue;
+                    [col[j],col[j+1]]=[col[j+1],col[j]];
+                    order.get(col[j].id)!.j=j;order.get(col[j+1].id)!.j=j+1;
+                }
+                continue;
+            }
+            const cost=groups.map((_,a)=>groups.map((_,b)=>a===b?0:before(a,b)));
             const local=new Map(col.map((n,j)=>[n.id,j] as const)),weights=col.map(n=>{const row=new Array<number>(col.length).fill(0);for(const peer of adjacent.get(n.id)??[]){const j=local.get(peer);if(j!==undefined)row[j]++;}return row;});
             const value=(sequence:number[])=>{let crossings=0,length=0;for(let i=0;i<sequence.length;i++)for(let j=0;j<i;j++){crossings+=cost[sequence[j]][sequence[i]];length+=weights[sequence[j]][sequence[i]]*(i-j);}return [crossings,length];};
             const original=col.map((_,j)=>j),candidate=minimumLayerOrder(cost,weights),a=value(original),b=value(candidate);
-            if(b[0]<a[0]||b[0]===a[0]&&b[1]<a[1])ordered[i][1]=candidate.map(j=>col[j]);
+            if(b[0]<a[0]||b[0]===a[0]&&b[1]<a[1]){
+                ordered[i][1]=candidate.map(j=>col[j]);
+                ordered[i][1].forEach((n,j)=>order.get(n.id)!.j=j);
+            }
         }
     }
     const out=new Map<string,Point>();let x=0;for(const [,col] of ordered){let y=0,maxW=0;for(const n of col){const size=sizes.get(n.id)!;out.set(n.id,{x,y});y+=size.h+belowGap(size);maxW=Math.max(maxW,size.w);}x+=maxW+8;}
@@ -152,6 +186,16 @@ const directions=[{x:1,y:0},{x:0,y:1},{x:-1,y:0},{x:0,y:-1}];
 const outward=(a:Anchor)=>a.side===2?1:a.side===1?0:2;
 const lead=(a:Anchor):Point=>{const d=directions[outward(a)];return{x:a.x+d.x,y:a.y+d.y};};
 const axis=(d:number)=>d%2;
+// Relax obstacles and signs. Visiting both axes requires one switch,
+// plus one more if entry and exit are constrained to the same axis.
+export function routeBound(p:Point,b:Point,dir:number,end:number,step:number):number{
+    const dx=Math.abs(p.x-b.x),dy=Math.abs(p.y-b.y);
+    if(!dx&&!dy)return 0;
+    const required=dx?0:1;
+    const turns=dx&&dy ? 1+Number(dir<4&&end<4&&axis(dir)===axis(end))
+        : Number(dir<4&&axis(dir)!==required)+Number(end<4&&axis(end)!==required);
+    return (dx+dy)*step+8*turns;
+}
 const edgeKey=(a:Point,b:Point)=>a.x<b.x||a.x===b.x&&a.y<b.y?`${key(a)}:${key(b)}`:`${key(b)}:${key(a)}`;
 interface Occupant { group:string; edges:number; }
 interface Item {p:Point; dir:number; cost:number; score:number; id:string; previous?:Item;}
@@ -166,6 +210,16 @@ export class GridRouter {
     private large:Rect[]=[];
     private components=new Map<string,{root:string;points:Point[];parents:Map<string,Point|undefined>}>();
     private edges=new Map<string,string>();
+    // Each occupied vertex stores the union of incident directions per
+    // compatible group. 0101 and 1010 are horizontal and vertical through-lines.
+    crossings(){
+        let total=0;
+        for(const v of this.vertices.values())if(v.length>1){
+            let h=0,w=0;for(const o of v){if(o.edges===5)h++;if(o.edges===10)w++;}
+            total+=h*w;
+        }
+        return total;
+    }
     private vertices=new Map<string,Occupant[]>();
     private anchorCells:Set<string>;
     private leadCells:Set<string>;
@@ -184,7 +238,7 @@ export class GridRouter {
         if(this.blocked(a)||this.blocked(b)||!gridPoint(a)||!gridPoint(b))return;
         const margin=limit, bounds={left:Math.min(a.x,b.x)-margin,right:Math.max(a.x,b.x)+margin,top:Math.min(a.y,b.y)-margin,bottom:Math.max(a.y,b.y)+margin};
         const id=(p:Point,dir:number)=>`${key(p)},${dir}`;
-        const tree=this.trees.get(group),step=tree&&!branchOnly?1:4;const first:Item={p:a,dir:startDir,cost:0,score:distance(a,b)*step,id:id(a,startDir)};
+        const tree=this.trees.get(group),step=tree&&!branchOnly?1:4;const first:Item={p:a,dir:startDir,cost:0,score:routeBound(a,b,startDir,endDir,step),id:id(a,startDir)};
         const heap=new Heap(),costs=new Map([[first.id,0]]);heap.push(first);let iterations=0;
         while(heap.length&&iterations++<(this.wide?50000:20000)&&this.budget-->0){const item=heap.pop();if(costs.get(item.id)!==item.cost)continue;
             if(equal(item.p,b)&&(shared.has(key(b))||!this.occupied(b,group)||endDir<4&&axis(item.dir)===axis(endDir)&&this.canCross(b,endDir,group))){const out:Point[]=[];let cursor:Item|undefined=item;while(cursor){out.push(cursor.p);cursor=cursor.previous;}return out.reverse();}
@@ -198,7 +252,7 @@ export class GridRouter {
                 if(equal(p,b)&&endDir<4&&(dir+2)%4===endDir)continue;
                 const crossing=this.occupied(p,group);
                 const cost=item.cost+(occupant===group?1:4)+(item.dir<4&&axis(item.dir)!==axis(dir)?8:0)+(crossing?20:0)+(equal(p,b)&&endDir<4&&axis(dir)!==axis(endDir)?8:0),k=id(p,dir);
-                if(cost>=(costs.get(k)??Infinity))continue;costs.set(k,cost);heap.push({p,dir,cost,score:cost+distance(p,b)*step,id:k,previous:item});
+                if(cost>=(costs.get(k)??Infinity))continue;costs.set(k,cost);heap.push({p,dir,cost,score:cost+routeBound(p,b,dir,endDir,step),id:k,previous:item});
             }
         }return;
     }
@@ -264,26 +318,83 @@ export function routeBranches(bodies:Rect[],anchors:Anchor[],requests:RouteReque
     const bottom=(ids:number[])=>Number(ids.some(i=>requests[i].start.side===2||requests[i].end.side===2));
     const groups=[...byGroup.values()].sort((a,b)=>bottom(b)-bottom(a));
     const budget=Math.min(1200000,Math.max(400000,requests.length*4000));
-    const attempt=(order:number[][],wide=false)=>{
-        const router=new GridRouter(bodies,anchors,budget,wide),paths: (Point[]|undefined)[]=new Array(requests.length).fill(undefined);
-        for(const ids of order)for(const i of ids){const r=requests[i];paths[i]=router.route(r.start,r.end,r.group,r.net);}return paths;
+    const attempt=(order:number[][],wide=false,limit=budget)=>{
+        const router=new GridRouter(bodies,anchors,limit,wide),paths: (Point[]|undefined)[]=new Array(requests.length).fill(undefined);
+        let count=0,length=0;
+        for(const ids of order)for(const i of ids){
+            const r=requests[i],path=paths[i]=router.route(r.start,r.end,r.group,r.net);
+            if(path){count++;for(let j=1;j<path.length;j++)length+=distance(path[j-1],path[j]);}
+        }
+        return {paths,count,crossings:router.crossings(),length};
     };
-    let best=attempt(groups),count=best.filter(Boolean).length;
-    if(!retry||count===requests.length)return best;
-    const failed=(ids:number[])=>Number(ids.some(i=>!best[i]));
-    const priority=[...groups].sort((a,b)=>failed(b)-failed(a));
-    const candidate=attempt(priority,true),n=candidate.filter(Boolean).length;if(n>count){best=candidate;count=n;}
-    if(count<requests.length&&requests.length<=200){const reverse=attempt([...groups].reverse(),true);if(reverse.filter(Boolean).length>count)best=reverse;}
-    return best;
+    let best=attempt(groups);
+    const consider=(other:typeof best)=>{
+        if(other.count>best.count||other.count===best.count&&(other.crossings<best.crossings||
+            other.crossings===best.crossings&&other.length<best.length))best=other;
+    };
+    if(!retry)return best.paths;
+    if(best.count<requests.length){
+        const failed=(ids:number[])=>Number(ids.some(i=>!best.paths[i]));
+        consider(attempt([...groups].sort((a,b)=>failed(b)-failed(a)),true));
+    }
+    if(requests.length<=200&&(best.count<requests.length||best.crossings&&groups.length>1))
+        consider(attempt([...groups].reverse(),best.count<requests.length,best.count<requests.length?budget:20000));
+    if(requests.length<=100&&best.crossings&&groups.length>2){
+        const span=groups.map(ids=>({ids,d:Math.max(...ids.map(i=>distance(requests[i].start,requests[i].end)))}));
+        consider(attempt(span.sort((a,b)=>a.d-b.d).map(g=>g.ids),false,20000));
+    }
+    return best.paths;
 }
 export function route(a:Anchor,b:Anchor,bodies:Rect[]):Point[]|undefined{return new GridRouter(bodies,[a,b]).route(a,b,'net');}
 export function routeBetween(a:Point,b:Point,bodies:Rect[]):Point[]|undefined{return new GridRouter(bodies).between(a,b);}
 // Unit edges are unioned only within a compatible net bucket. Crossings of different buckets never form a junction.
 export function mergeSegments(paths:Point[][]):{segments:Segment[];junctions:Point[]}{
-    const edges=new Map<string,Segment>(),neighbors=new Map<string,{p:Point;links:Set<string>}>();
-    for(const path of paths)for(let i=1;i<path.length;i++){let a=path[i-1];const b=path[i];if(!gridPoint(a)||!gridPoint(b)||a.x!==b.x&&a.y!==b.y)continue;const dx=Math.sign(b.x-a.x),dy=Math.sign(b.y-a.y);while(!equal(a,b)){const q={x:a.x+dx,y:a.y+dy};edges.set(edgeKey(a,q),{a,b:q});for(const [p,o] of [[a,q],[q,a]]){const k=key(p),entry=neighbors.get(k)??{p,links:new Set<string>()};entry.links.add(key(o));neighbors.set(k,entry);}a=q;}}
-    // Merge collinear unit edges for compact SVG path data, preserving explicit junction points.
-    const lines=new Map<string,{horizontal:boolean;constant:number;starts:number[]}>();for(const {a,b} of edges.values()){const horizontal=a.y===b.y,constant=horizontal?a.y:a.x,k=`${horizontal},${constant}`,line=lines.get(k)??{horizontal,constant,starts:[]};line.starts.push(horizontal?Math.min(a.x,b.x):Math.min(a.y,b.y));lines.set(k,line);}
-    const segments:Segment[]=[];for(const {horizontal,constant,starts} of lines.values()){starts.sort((a,b)=>a-b);let start=starts[0],end=start+1;const add=()=>segments.push({a:horizontal?{x:start,y:constant}:{x:constant,y:start},b:horizontal?{x:end,y:constant}:{x:constant,y:end}});for(const n of starts.slice(1)){if(n===end)end++;else{add();start=n;end=n+1;}}add();}
-    return {segments,junctions:[...neighbors.values()].filter(o=>o.links.size>2).map(o=>o.p)};
+    const rows=new Map<number,[number,number][]>(),cols=new Map<number,[number,number][]>();
+    for(const path of paths)for(let i=1;i<path.length;i++){
+        const a=path[i-1],b=path[i];
+        if(!gridPoint(a)||!gridPoint(b)||equal(a,b)||a.x!==b.x&&a.y!==b.y)continue;
+        const h=a.y===b.y,lines=h?rows:cols,k=h?a.y:a.x,u=h?a.x:a.y,v=h?b.x:b.y;
+        const list=lines.get(k)??[];
+        list.push([Math.min(u,v),Math.max(u,v)]);lines.set(k,list);
+    }
+    const segments:Segment[]=[],junctions:Point[]=[];
+    for(const lines of [rows,cols])for(const [k,list] of lines){
+        list.sort((a,b)=>a[0]-b[0]);
+        const point=(t:number)=>lines===rows?{x:t,y:k}:{x:k,y:t};
+        for(let i=0;i<list.length;){
+            let [lo,hi]=list[i++];
+            while(i<list.length&&list[i][0]<=hi)hi=Math.max(hi,list[i++][1]);
+            segments.push({a:point(lo),b:point(hi)});
+        }
+    }
+    if(!rows.size||!cols.size)return {segments,junctions};
+    // Closed intervals: insert before querying, remove afterwards. A row
+    // has at most one active interval after union. Skip empty subtrees.
+    const ys=[...rows.keys()].sort((a,b)=>a-b),index=new Map(ys.map((y,i)=>[y,i]));
+    const active=new Array<Segment|undefined>(ys.length);
+    let base=1;while(base<ys.length)base*=2;
+    const counts=new Int32Array(2*base);
+    const events:{x:number;kind:number;s:Segment}[]=[];
+    for(const s of segments){
+        if(s.a.x===s.b.x)events.push({x:s.a.x,kind:0,s});
+        else events.push({x:s.a.x,kind:1,s},{x:s.b.x,kind:-1,s});
+    }
+    function query(s:Segment,node=1,l=0,r=base-1){
+        if(!counts[node]||ys[l]>s.b.y||ys[r]<s.a.y)return;
+        if(l===r){
+            const h=active[l]!,x=s.a.x,y=ys[l];
+            // Degree >= 3 iff at least one segment continues past the point.
+            if(h.a.x<x&&x<h.b.x||s.a.y<y&&y<s.b.y)junctions.push({x,y});
+            return;
+        }
+        const mid=(l+r)>>1;
+        query(s,node*2,l,mid);query(s,node*2+1,mid+1,r);
+    }
+    for(const {kind,s} of events.sort((a,b)=>a.x-b.x||b.kind-a.kind)){
+        if(kind===0){query(s);continue;}
+        const row=index.get(s.a.y)!;
+        active[row]=kind===1?s:undefined;
+        for(let i=base+row;i;i>>=1)counts[i]+=kind;
+    }
+    return {segments,junctions};
 }

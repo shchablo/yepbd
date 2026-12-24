@@ -27,6 +27,7 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      - run: node test/resolver.cjs
       - name: Desktop VS Code integration (minimum supported version)
         if: runner.os == 'Linux'
         shell: bash

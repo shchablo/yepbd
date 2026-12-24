@@ -118,7 +118,7 @@ export interface Viewport {
     y: number;
     zoom: number;
 }
-export type ToView = {
+export type ToView = {type:'stale';revision:number}|{type:'backState';canBack:boolean}|{
     type: 'design';
     revision: number;
     design: Design;
@@ -146,7 +146,7 @@ export type ToView = {
     type: 'status';
     message: string;
 };
-export type ToHost = {
+export type ToHost = {type:'connections';revision:number}|{
     type: 'ready';
 } | {
     type: 'select';

@@ -114,3 +114,59 @@ test('neutral same-layer interface connections are grouped without inventing dir
 test('an external restricted interface cannot silently switch to a different modport',()=>{
  const d=run(iface+'module writer(bus.tx p); endmodule module top(bus.rx ext); writer u(.p(ext.tx)); endmodule');assert.equal(d.incomplete,true);assert.equal(node(d,'u').ports[0].status,'unknown');assert.equal(diagramDesign(d).nets.find(n=>n.name==='ext').uncertain,true);
 });
+
+test('segment sweep preserves unit edges and junction degree on overlapping and reversed runs',()=>{
+ const {mergeSegments}=require('../dist/host/geometry'),rand=rng(2191);
+ function reference(paths){
+  const adj=new Map(),edges=new Set();
+  for(const path of paths)for(let i=1;i<path.length;i++){
+   let {x,y}=path[i-1];const b=path[i];
+   while(x!==b.x||y!==b.y){
+    const u=[x,y].join();x+=Math.sign(b.x-x);y+=Math.sign(b.y-y);const v=[x,y].join();
+    edges.add([u,v].sort().join('|'));
+    for(const [a,b] of [[u,v],[v,u]]){if(!adj.has(a))adj.set(a,new Set());adj.get(a).add(b);}
+   }
+  }
+  return {edges,junctions:[...adj].filter(([,links])=>links.size>=3).map(([k])=>k).sort()};
+ }
+ for(let t=0;t<200;t++){
+  const paths=Array.from({length:rand(42)},()=>{
+   const x=rand(17)-8,y=rand(17)-8,z=rand(17)-8;
+   return [{x,y},rand(2)?{x:z,y}:{x,y:z}];
+  });
+  const expected=reference(paths),{segments,junctions}=mergeSegments(paths);
+  assert.deepEqual(reference(segments.map(({a,b})=>[a,b])).edges,expected.edges);
+  assert.deepEqual(junctions.map(p=>[p.x,p.y].join()).sort(),expected.junctions);
+ }
+});
+test('segment union cost is independent of empty grid distance',()=>{
+ const {mergeSegments}=require('../dist/host/geometry'),p=(x,y)=>({x,y});
+ const result=mergeSegments([[p(-1e9,0),p(1e9,0)],[p(0,0),p(0,1e9)],[p(0,0),p(-1e9,0)]]);
+ assert.equal(result.segments.length,2);assert.deepEqual(result.junctions,[p(0,0)]);
+});
+test('A* lower bound is consistent for all local axis transitions including constrained terminal bends',()=>{
+ const {routeBound}=require('../dist/host/geometry'),goal={x:0,y:0};
+ for(const step of [1,4])for(let dir=0;dir<=4;dir++)for(let end=0;end<=4;end++)
+ for(let x=-3;x<=3;x++)for(let y=-3;y<=3;y++){
+  const h=routeBound({x,y},goal,dir,end,step);
+  if(!x&&!y)assert.equal(h,0);
+  for(const [d,[dx,dy]] of [[1,0],[0,1],[-1,0],[0,-1]].entries()){
+   const q={x:x+dx,y:y+dy};
+   const cost=step+(dir<4&&dir%2!==d%2?8:0)+(!q.x&&!q.y&&end<4&&d%2!==end%2?8:0);
+   assert.ok(h<=cost+routeBound(q,goal,d,end,step));
+  }
+ }
+});
+
+test('adjacent inversion deltas improve large layers with shared endpoints',()=>{
+ const nodes=Array.from({length:24},(_,i)=>({id:String(i),ports:[],kind:'instance'}));
+ const sizes=new Map(nodes.map(n=>[n.id,{w:8,h:6}]));
+ const edges=Array.from({length:12},(_,i)=>[i,12+i]);
+ for(let i=0;i<12;i++)edges.push([i,12+(i*5+3)%12],[i,12+(i*7+4)%12]);
+ const nets=edges.map(([a,b],i)=>({id:String(i),endpoints:[{node:String(a),role:'driver',port:'a'+i},{node:String(b),role:'sink',port:'b'+i}]}));
+ const pos=automaticPositions({nets},nodes,{masks:{}},sizes);
+ const y=i=>pos.get(String(i)).y;
+ let crossings=0;
+ for(const [a,b] of edges)for(const [c,d] of edges)if(y(a)<y(c)&&y(b)>y(d))crossings++;
+ assert.ok(crossings<116, "improve the 2.0 ordering on a pair of 12-node layers");
+});
